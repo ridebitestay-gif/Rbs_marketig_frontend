@@ -1,23 +1,23 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../cubit/voice_library_cubit.dart';
 
-class AudioPreviewScreen extends ConsumerStatefulWidget {
+class AudioPreviewScreen extends StatefulWidget {
   const AudioPreviewScreen({super.key, required this.voiceId});
 
   final String voiceId;
 
   @override
-  ConsumerState<AudioPreviewScreen> createState() => _AudioPreviewScreenState();
+  State<AudioPreviewScreen> createState() => _AudioPreviewScreenState();
 }
 
-class _AudioPreviewScreenState extends ConsumerState<AudioPreviewScreen> {
+class _AudioPreviewScreenState extends State<AudioPreviewScreen> {
   bool _playing = false;
   double _positionSeconds = 0;
   double _speed = 1.0;
@@ -51,7 +51,7 @@ class _AudioPreviewScreenState extends ConsumerState<AudioPreviewScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final voices = ref.watch(voiceLibraryProvider);
+    final voices = context.watch<VoiceLibraryCubit>().state.items;
     final voice = voices.where((v) => v.id == widget.voiceId).firstOrNull;
 
     if (voice == null) {
@@ -60,7 +60,7 @@ class _AudioPreviewScreenState extends ConsumerState<AudioPreviewScreen> {
         title: 'Voice recording not found',
         message: 'Return to Voice Library to select an audio asset.',
         actionLabel: 'Back to Voice Library',
-        onAction: () => context.go('/voice-library'),
+        onAction: () => context.pop(),
       );
     }
 
@@ -77,9 +77,9 @@ class _AudioPreviewScreenState extends ConsumerState<AudioPreviewScreen> {
           subtitle: '${voice.title} (${voice.fileName})',
           actions: [
             OutlinedButton.icon(
-              onPressed: () => context.go('/voice-library'),
+              onPressed: () => context.pop(),
               icon: const Icon(Icons.arrow_back, size: 17),
-              label: const Text('Back to Voice Library'),
+              label: const Text('Back'),
             ),
           ],
         ),
@@ -104,7 +104,7 @@ class _AudioPreviewScreenState extends ConsumerState<AudioPreviewScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${voice.language} • ${voice.categoryName} • Version ${voice.version}',
+                        '${voice.language} • ${voice.categoryName} • ${voice.fileUrl}',
                         style: const TextStyle(color: AppColors.textMuted),
                       ),
                     ],
@@ -118,8 +118,6 @@ class _AudioPreviewScreenState extends ConsumerState<AudioPreviewScreen> {
                 ],
               ),
               const SizedBox(height: 22),
-
-              // Simulated Waveform Player
               Container(
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
@@ -259,7 +257,7 @@ class _AudioPreviewScreenState extends ConsumerState<AudioPreviewScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                'Uploaded by ${voice.uploadedBy} on ${voice.uploadedAt} • Simulated playback preview (no external audio CDN connected)',
+                'Uploaded by ${voice.uploadedBy} on ${voice.uploadedAt}',
                 style: const TextStyle(
                   fontSize: 12,
                   color: AppColors.textMuted,

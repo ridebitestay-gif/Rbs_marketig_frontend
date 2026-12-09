@@ -1,40 +1,43 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../auth/cubit/auth_cubit.dart';
+import '../../staff_roles/cubit/staff_roles_cubit.dart';
+import '../cubit/calling_monitor_cubit.dart';
 
-class CallHistoryScreen extends ConsumerStatefulWidget {
+class CallHistoryScreen extends StatefulWidget {
   const CallHistoryScreen({super.key});
 
   @override
-  ConsumerState<CallHistoryScreen> createState() => _CallHistoryScreenState();
+  State<CallHistoryScreen> createState() => _CallHistoryScreenState();
 }
 
-class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
+class _CallHistoryScreenState extends State<CallHistoryScreen> {
   String _search = '';
-  CallState? _stateFilter;
+  CallAttemptStatus? _stateFilter;
 
   @override
   Widget build(BuildContext context) {
-    final calls = ref.watch(callsProvider);
-    final auth = ref.watch(authProvider);
-    final permissions = ref.watch(rolePermissionsProvider);
+    final calls = context.watch<CallingMonitorCubit>().state.calls;
+    final auth = context.watch<AuthCubit>().state;
+    final permissions = context.watch<StaffRolesCubit>().state.permissions;
     final canAccessRecordings =
-        permissions[auth.role]?['Access Call Recordings'] ?? false;
+        auth.role == StaffRole.superAdmin ||
+        (permissions[auth.role]?['recordings:access'] ?? false);
 
     final filtered = calls.where((c) {
       final matchSearch =
           _search.isEmpty ||
-          c.businessName.toLowerCase().contains(_search.toLowerCase()) ||
+          c.organizationName.toLowerCase().contains(_search.toLowerCase()) ||
           c.contactName.toLowerCase().contains(_search.toLowerCase()) ||
-          c.mobile.contains(_search) ||
+          c.mobileNumber.contains(_search) ||
           c.providerCallId.toLowerCase().contains(_search.toLowerCase());
-      final matchState = _stateFilter == null || c.state == _stateFilter;
+      final matchState = _stateFilter == null || c.status == _stateFilter;
       return matchSearch && matchState;
     }).toList();
 
@@ -44,7 +47,14 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
         PageHeader(
           title: 'Call History',
           subtitle:
-              'Complete audit log of outbound attempts, provider call IDs, durations, and DTMF inputs.',
+              'Complete audit log of call attempts (GET /calling/calls), durations, and DTMF inputs.',
+          actions: [
+            OutlinedButton.icon(
+              onPressed: () => context.read<CallingMonitorCubit>().loadCalls(),
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Sync API'),
+            ),
+          ],
         ),
         SaasCard(
           padding: const EdgeInsets.all(14),
@@ -56,7 +66,7 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
                 width: Responsive.isMobile(context) ? double.infinity : 270,
                 child: TextField(
                   decoration: const InputDecoration(
-                    hintText: 'Search business, phone, Call ID...',
+                    hintText: 'Search organization, phone, Call ID...',
                     prefixIcon: Icon(Icons.search),
                   ),
                   onChanged: (v) => setState(() => _search = v),
@@ -64,18 +74,19 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
               ),
               SizedBox(
                 width: Responsive.isMobile(context) ? double.infinity : 200,
-                child: DropdownButtonFormField<CallState?>(
+                child: DropdownButtonFormField<CallAttemptStatus?>(
+                  isExpanded: true,
                   initialValue: _stateFilter,
-                  decoration: const InputDecoration(labelText: 'Call State'),
+                  decoration: const InputDecoration(labelText: 'Call Status'),
                   items: [
                     const DropdownMenuItem(
                       value: null,
-                      child: Text('All States'),
+                      child: Text('All Statuses'),
                     ),
-                    for (final s in CallState.values)
+                    for (final s in CallAttemptStatus.values)
                       DropdownMenuItem(
                         value: s,
-                        child: Text(s.name.toUpperCase()),
+                        child: Text(s.apiValue.toUpperCase()),
                       ),
                   ],
                   onChanged: (v) => setState(() => _stateFilter = v),
@@ -89,9 +100,9 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
           items: filtered,
           rowsPerPage: 6,
           columns: const [
-            DataColumn(label: Text('Contact & Business')),
+            DataColumn(label: Text('Contact & Organization')),
             DataColumn(label: Text('Campaign')),
-            DataColumn(label: Text('State')),
+            DataColumn(label: Text('Status')),
             DataColumn(label: Text('DTMF')),
             DataColumn(label: Text('Duration')),
             DataColumn(label: Text('Recording')),
@@ -104,11 +115,11 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      call.businessName,
+                      call.organizationName,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      '${call.contactName} • ${call.mobile}',
+                      '${call.contactName} • ${call.mobileNumber}',
                       style: const TextStyle(
                         fontSize: 11.5,
                         color: AppColors.textMuted,
@@ -135,10 +146,10 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
               ),
               DataCell(
                 StatusBadge(
-                  label: call.state.name.toUpperCase(),
-                  color: call.state == CallState.completed
+                  label: call.status.apiValue.toUpperCase(),
+                  color: call.status == CallAttemptStatus.completed
                       ? AppColors.success
-                      : call.state == CallState.failed
+                      : call.status == CallAttemptStatus.failed
                       ? AppColors.danger
                       : AppColors.info,
                 ),
@@ -153,7 +164,7 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
                     if (!canAccessRecordings) {
                       showAppSnackBar(
                         context,
-                        'Restricted by RBAC: Your role (${auth.role.name}) cannot play call recordings.',
+                        'Restricted by RBAC: Role "${auth.role.apiValue}" cannot access recordings.',
                         isError: true,
                       );
                       return;
@@ -182,19 +193,19 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
                   runSpacing: 6,
                   children: [
                     Text(
-                      call.businessName,
+                      call.organizationName,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     StatusBadge(
-                      label: call.state.name.toUpperCase(),
-                      color: call.state == CallState.completed
+                      label: call.status.apiValue.toUpperCase(),
+                      color: call.status == CallAttemptStatus.completed
                           ? AppColors.success
                           : AppColors.info,
                     ),
                   ],
                 ),
                 const SizedBox(height: 6),
-                Text('${call.contactName} • ${call.mobile}'),
+                Text('${call.contactName} • ${call.mobileNumber}'),
                 Text(
                   '${call.campaignName} • DTMF ${call.dtmfInput} • ${call.durationSeconds}s',
                   style: const TextStyle(
@@ -246,7 +257,7 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('${call.businessName} (${call.contactName})'),
+              Text('${call.organizationName} (${call.contactName})'),
               const SizedBox(height: 8),
               Container(
                 padding: const EdgeInsets.all(14),
@@ -260,7 +271,7 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        'Simulated Cloud Storage Stream (${call.durationSeconds}s)\nRecording disclosure notice verified.',
+                        'Simulated Cloud Storage Stream (${call.durationSeconds}s)\nRecording disclosure verified.',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 12.5,

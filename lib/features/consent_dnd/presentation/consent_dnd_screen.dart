@@ -1,21 +1,22 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../contacts/cubit/contacts_cubit.dart';
+import '../cubit/consent_dnd_cubit.dart';
 
-class ConsentDndScreen extends ConsumerStatefulWidget {
+class ConsentDndScreen extends StatefulWidget {
   const ConsentDndScreen({super.key});
 
   @override
-  ConsumerState<ConsentDndScreen> createState() => _ConsentDndScreenState();
+  State<ConsentDndScreen> createState() => _ConsentDndScreenState();
 }
 
-class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
+class _ConsentDndScreenState extends State<ConsentDndScreen> {
   final _scrubCtrl = TextEditingController();
   String? _scrubResult;
 
@@ -27,8 +28,8 @@ class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final suppression = ref.watch(suppressionProvider);
-    final contacts = ref.watch(contactsProvider);
+    final suppression = context.watch<ConsentDndCubit>().state.suppressions;
+    final contacts = context.watch<ContactsCubit>().state.items;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -36,8 +37,14 @@ class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
         PageHeader(
           title: 'Consent & DND / Suppression Management',
           subtitle:
-              'Maintain customer opt-in records, TRAI preference scrubbing, and Do-Not-Call suppression list.',
+              'Manage consent records (GET/POST /consents) and suppression list (GET/POST /suppression).',
           actions: [
+            OutlinedButton.icon(
+              onPressed: () =>
+                  context.read<ConsentDndCubit>().loadSuppressions(),
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Sync API'),
+            ),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.danger,
@@ -48,8 +55,6 @@ class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
             ),
           ],
         ),
-
-        // Instant Number Scrub Check
         SaasCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -78,18 +83,20 @@ class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
                     onPressed: () {
                       final num = _scrubCtrl.text.trim();
                       if (num.isEmpty) return;
-                      final blocked = suppression.any((s) => s.mobile == num);
+                      final blocked = suppression.any(
+                        (s) => s.mobileNumber == num,
+                      );
                       final contact = contacts
-                          .where((c) => c.mobile == num)
+                          .where((c) => c.mobileNumber == num)
                           .firstOrNull;
                       setState(() {
                         if (blocked) {
                           _scrubResult =
-                              'BLOCKED: $num is in the Suppression / DND List. Automated calling prohibited.';
+                              'BLOCKED: $num is in the Suppression / DND List.';
                         } else if (contact != null &&
                             contact.isEligibleForCalling) {
                           _scrubResult =
-                              'ELIGIBLE: $num (${contact.businessName}) has verified consent proof (${contact.consentProof}).';
+                              'ELIGIBLE: $num (${contact.organizationName}) has verified consent proof (${contact.consentProof}).';
                         } else {
                           _scrubResult =
                               'INELIGIBLE: $num has no verified opt-in consent proof on record.';
@@ -127,12 +134,11 @@ class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
           ),
         ),
         const SizedBox(height: 16),
-
         ResponsivePaginatedCollection<SuppressionEntryModel>(
           items: suppression,
           columns: const [
             DataColumn(label: Text('Mobile Number')),
-            DataColumn(label: Text('Contact')),
+            DataColumn(label: Text('Channel & Contact')),
             DataColumn(label: Text('Reason')),
             DataColumn(label: Text('Source')),
             DataColumn(label: Text('Added At')),
@@ -142,12 +148,14 @@ class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
             cells: [
               DataCell(
                 Text(
-                  s.mobile,
+                  s.mobileNumber,
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
-              DataCell(Text(s.contactName)),
-              DataCell(StatusBadge(label: s.reason, color: AppColors.danger)),
+              DataCell(Text('${s.channel.apiValue} • ${s.contactName}')),
+              DataCell(
+                StatusBadge(label: s.reason.apiValue, color: AppColors.danger),
+              ),
               DataCell(Text(s.source)),
               DataCell(Text(s.addedAt)),
               DataCell(
@@ -156,13 +164,12 @@ class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
                     final ok = await showConfirmDialog(
                       context,
                       title: 'Remove from Suppression List',
-                      message:
-                          'Remove ${s.mobile} from DND suppression? Only do this with fresh written opt-in.',
+                      message: 'Remove ${s.mobileNumber} from DND suppression?',
                       confirmLabel: 'Remove',
                       isDanger: true,
                     );
                     if (ok && context.mounted) {
-                      ref.read(suppressionProvider.notifier).removeEntry(s.id);
+                      context.read<ConsentDndCubit>().removeEntry(s.id);
                       showAppSnackBar(context, 'Removed from suppression list');
                     }
                   },
@@ -182,14 +189,17 @@ class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
                   spacing: 8,
                   children: [
                     Text(
-                      s.mobile,
+                      s.mobileNumber,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
-                    StatusBadge(label: s.reason, color: AppColors.danger),
+                    StatusBadge(
+                      label: s.reason.apiValue,
+                      color: AppColors.danger,
+                    ),
                   ],
                 ),
                 const SizedBox(height: 4),
-                Text(s.contactName),
+                Text('${s.channel.apiValue} • ${s.contactName}'),
                 Text(
                   '${s.source} • ${s.addedAt}',
                   style: const TextStyle(
@@ -209,73 +219,102 @@ class _ConsentDndScreenState extends ConsumerState<ConsentDndScreen> {
     final formKey = GlobalKey<FormState>();
     final mobileCtrl = TextEditingController(text: '+91');
     final nameCtrl = TextEditingController();
-    final reasonCtrl = TextEditingController(text: 'Manual Opt-Out Request');
+    var channel = SuppressionChannel.all;
+    var reason = SuppressionReason.manualBlock;
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add Number to Suppression List'),
-        content: SizedBox(
-          width: Responsive.dialogWidth(ctx, maxWidth: 440),
-          child: Form(
-            key: formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  controller: mobileCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Mobile Number *',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Add Number to Suppression List'),
+          content: SizedBox(
+            width: Responsive.dialogWidth(ctx, maxWidth: 440),
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(
+                    controller: mobileCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'mobile_number *',
+                    ),
+                    validator: (v) =>
+                        (v == null || v.trim().length < 10) ? 'Required' : null,
                   ),
-                  validator: (v) =>
-                      (v == null || v.trim().length < 10) ? 'Required' : null,
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Contact Name'),
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: reasonCtrl,
-                  decoration: const InputDecoration(labelText: 'Reason *'),
-                ),
-              ],
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Contact Name',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<SuppressionChannel>(
+                    isExpanded: true,
+                    initialValue: channel,
+                    decoration: const InputDecoration(labelText: 'channel'),
+                    items: [
+                      for (final c in SuppressionChannel.values)
+                        DropdownMenuItem(value: c, child: Text(c.apiValue)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => channel = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<SuppressionReason>(
+                    isExpanded: true,
+                    initialValue: reason,
+                    decoration: const InputDecoration(labelText: 'reason'),
+                    items: [
+                      for (final r in SuppressionReason.values)
+                        DropdownMenuItem(value: r, child: Text(r.apiValue)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => reason = v);
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        actions: [
-          OutlinedButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
-            onPressed: () {
-              if (!(formKey.currentState?.validate() ?? false)) return;
-              ref
-                  .read(suppressionProvider.notifier)
-                  .addEntry(
-                    SuppressionEntryModel(
-                      id: 'sup_${DateTime.now().millisecondsSinceEpoch}',
-                      mobile: mobileCtrl.text.trim(),
-                      contactName: nameCtrl.text.trim().isEmpty
-                          ? 'Manual Block'
-                          : nameCtrl.text.trim(),
-                      reason: reasonCtrl.text.trim(),
-                      source: 'Admin Manual Block',
-                      addedAt: '2026-12-07',
-                    ),
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.danger,
+              ),
+              onPressed: () async {
+                if (!(formKey.currentState?.validate() ?? false)) return;
+                await context.read<ConsentDndCubit>().addSuppression(
+                  SuppressionEntryModel(
+                    id: 'sup_${DateTime.now().millisecondsSinceEpoch}',
+                    mobileNumber: mobileCtrl.text.trim(),
+                    contactName: nameCtrl.text.trim().isEmpty
+                        ? 'Manual Block'
+                        : nameCtrl.text.trim(),
+                    channel: channel,
+                    reason: reason,
+                    source: 'Admin Manual Block',
+                    addedAt: '2026-12-08',
+                  ),
+                );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (context.mounted) {
+                  showAppSnackBar(
+                    context,
+                    'Added ${mobileCtrl.text.trim()} to suppression list',
                   );
-              Navigator.of(ctx).pop();
-              showAppSnackBar(
-                context,
-                'Added ${mobileCtrl.text.trim()} to DND suppression list',
-              );
-            },
-            child: const Text('Suppress Number'),
-          ),
-        ],
+                }
+              },
+              child: const Text('Suppress Number'),
+            ),
+          ],
+        ),
       ),
     );
   }

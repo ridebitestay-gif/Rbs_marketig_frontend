@@ -1,27 +1,33 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/admin_shell.dart';
 import '../../../core/widgets/confirm_dialog.dart';
+import '../../audit_logs/cubit/audit_logs_cubit.dart';
+import '../../campaigns/cubit/campaigns_cubit.dart';
+import '../../categories/cubit/categories_cubit.dart';
+import '../../contacts/cubit/contacts_cubit.dart';
+import '../../dashboard/cubit/dashboard_cubit.dart';
+import '../cubit/auth_cubit.dart';
 
-class LoginScreen extends ConsumerStatefulWidget {
+class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
   @override
-  ConsumerState<LoginScreen> createState() => _LoginScreenState();
+  State<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends ConsumerState<LoginScreen> {
+class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailCtrl = TextEditingController(text: 'admin@ridebitestay.in');
   final _passwordCtrl = TextEditingController(text: 'RbsDemo@2026');
   final _otpCtrl = TextEditingController(text: '482910');
   bool _obscurePassword = true;
   bool _useTwoFactor = true;
-  StaffRole _selectedRole = StaffRole.admin;
+  StaffRole _selectedRole = StaffRole.superAdmin;
 
   @override
   void dispose() {
@@ -31,19 +37,40 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     super.dispose();
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
-    final name = switch (_selectedRole) {
-      StaffRole.admin => 'Aarav Kulkarni',
-      StaffRole.manager => 'Priya Deshpande',
-      StaffRole.operator => 'Omkar Jadhav',
-    };
-    ref
-        .read(authProvider.notifier)
-        .login(email: _emailCtrl.text.trim(), name: name, role: _selectedRole);
+    final authCubit = context.read<AuthCubit>();
+    await authCubit.login(
+      email: _emailCtrl.text.trim(),
+      password: _passwordCtrl.text,
+      fallbackRole: _selectedRole,
+    );
+    if (!mounted) return;
+    final authState = authCubit.state;
+    if (authState.errorMessage != null && !authState.isAuthenticated) {
+      showAppSnackBar(context, authState.errorMessage!, isError: true);
+      return;
+    }
+
+    context.read<DashboardCubit>().checkHealth();
+    context.read<CategoriesCubit>().loadCategories();
+    context.read<ContactsCubit>().loadContacts();
+    context.read<CampaignsCubit>().loadCampaigns();
+    context.read<AuditLogsCubit>().logLocal(
+      actorName: authState.userName,
+      actorRole: authState.role.apiValue,
+      module: 'auth',
+      action: 'POST /auth/login',
+      details: authState.usingLiveApi
+          ? 'Authenticated via live backend'
+          : 'Authenticated in local mock sandbox mode',
+    );
+
     showAppSnackBar(
       context,
-      'Signed in as $name (${_selectedRole.name.toUpperCase()}) in Mock Mode',
+      authState.usingLiveApi
+          ? 'Signed in as ${authState.userName} (Live API)'
+          : 'Signed in as ${authState.userName} (Mock Sandbox)',
     );
     context.go('/dashboard');
   }
@@ -51,6 +78,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final isDesktop = Responsive.isDesktop(context);
+    final authState = context.watch<AuthCubit>().state;
 
     final loginForm = ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 440),
@@ -108,7 +136,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ),
                 const SizedBox(height: 22),
                 const Text(
-                  'Demo Role Preset',
+                  'Role Preset (Fallback / Demo)',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -122,14 +150,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   children: [
                     for (final role in StaffRole.values)
                       ChoiceChip(
-                        label: Text(role.name.toUpperCase()),
+                        label: Text(role.displayName),
                         selected: _selectedRole == role,
                         onSelected: (_) {
                           setState(() {
                             _selectedRole = role;
                             _emailCtrl.text = switch (role) {
-                              StaffRole.admin => 'admin@ridebitestay.in',
-                              StaffRole.manager => 'priya.mgr@ridebitestay.in',
+                              StaffRole.superAdmin => 'admin@ridebitestay.in',
+                              StaffRole.campaignManager =>
+                                'priya.mgr@ridebitestay.in',
                               StaffRole.operator => 'omkar.ops@ridebitestay.in',
                             };
                           });
@@ -210,9 +239,22 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ],
                 const SizedBox(height: 20),
                 ElevatedButton.icon(
-                  onPressed: _submit,
-                  icon: const Icon(Icons.login_rounded, size: 18),
-                  label: const Text('Sign In to Admin Panel'),
+                  onPressed: authState.isLoading ? null : _submit,
+                  icon: authState.isLoading
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.login_rounded, size: 18),
+                  label: Text(
+                    authState.isLoading
+                        ? 'Signing In...'
+                        : 'Sign In to Admin Panel',
+                  ),
                   style: ElevatedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 14),
                   ),
@@ -230,7 +272,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Local Mock Sandbox: No real telephony, SMS, or WhatsApp APIs are connected.',
+                          'Connects to POST /api/v1/auth/login when backend is running, or automatically uses Mock Sandbox offline.',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: AppColors.info,
@@ -247,103 +289,111 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       ),
     );
 
-    return Scaffold(
-      backgroundColor: AppColors.scaffoldBg,
-      body: SafeArea(
-        child: isDesktop
-            ? Row(
-                children: [
-                  Expanded(
-                    flex: 5,
-                    child: Container(
-                      color: AppColors.sidebarBg,
-                      padding: const EdgeInsets.all(48),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          showAppExitDialog(context);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: AppColors.scaffoldBg,
+        body: SafeArea(
+          child: isDesktop
+              ? Row(
+                  children: [
+                    Expanded(
+                      flex: 5,
+                      child: Container(
+                        color: AppColors.sidebarBg,
+                        padding: const EdgeInsets.all(48),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.sidebarActive,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: const Text(
+                                'RIDEBITESTAY PLATFORM',
+                                style: TextStyle(
+                                  color: Color(0xFF93C5FD),
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.0,
+                                ),
+                              ),
                             ),
-                            decoration: BoxDecoration(
-                              color: AppColors.sidebarActive,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: const Text(
-                              'RIDEBITESTAY PLATFORM',
+                            const SizedBox(height: 20),
+                            const Text(
+                              'Smart Communication &\nCampaign Management',
                               style: TextStyle(
-                                color: Color(0xFF93C5FD),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.0,
+                                color: Colors.white,
+                                fontSize: 34,
+                                fontWeight: FontWeight.w800,
+                                height: 1.2,
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 20),
-                          const Text(
-                            'Smart Communication &\nCampaign Management',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 34,
-                              fontWeight: FontWeight.w800,
-                              height: 1.2,
+                            const SizedBox(height: 16),
+                            const Text(
+                              'Manage partner outreach across Hospitals, Hotels, Restaurants, and Drivers with TRAI-aligned consent scrubbing, IVR flows, DLT SMS, and WhatsApp BSP orchestration.',
+                              style: TextStyle(
+                                color: AppColors.sidebarText,
+                                fontSize: 15,
+                                height: 1.5,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 16),
-                          const Text(
-                            'Manage partner outreach across Hospitals, Hotels, Restaurants, and Drivers with TRAI-aligned consent scrubbing, IVR flows, DLT SMS, and WhatsApp BSP orchestration.',
-                            style: TextStyle(
-                              color: AppColors.sidebarText,
-                              fontSize: 15,
-                              height: 1.5,
+                            const SizedBox(height: 30),
+                            const Wrap(
+                              spacing: 12,
+                              runSpacing: 12,
+                              children: [
+                                _FeatureChip(
+                                  icon: Icons.verified_user_outlined,
+                                  label: 'Consent & DND Scrubbing',
+                                ),
+                                _FeatureChip(
+                                  icon: Icons.account_tree_outlined,
+                                  label: 'Marathi IVR Builder',
+                                ),
+                                _FeatureChip(
+                                  icon: Icons.sms_outlined,
+                                  label: 'Event-Based DLT SMS',
+                                ),
+                                _FeatureChip(
+                                  icon: Icons.chat_outlined,
+                                  label: 'Official WhatsApp BSP',
+                                ),
+                              ],
                             ),
-                          ),
-                          const SizedBox(height: 30),
-                          const Wrap(
-                            spacing: 12,
-                            runSpacing: 12,
-                            children: [
-                              _FeatureChip(
-                                icon: Icons.verified_user_outlined,
-                                label: 'Consent & DND Scrubbing',
-                              ),
-                              _FeatureChip(
-                                icon: Icons.account_tree_outlined,
-                                label: 'Marathi IVR Builder',
-                              ),
-                              _FeatureChip(
-                                icon: Icons.sms_outlined,
-                                label: 'Event-Based DLT SMS',
-                              ),
-                              _FeatureChip(
-                                icon: Icons.chat_outlined,
-                                label: 'Official WhatsApp BSP',
-                              ),
-                            ],
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  Expanded(
-                    flex: 6,
-                    child: Center(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(24),
-                        child: loginForm,
+                    Expanded(
+                      flex: 6,
+                      child: Center(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(24),
+                          child: loginForm,
+                        ),
                       ),
                     ),
+                  ],
+                )
+              : Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: loginForm,
                   ),
-                ],
-              )
-            : Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(16),
-                  child: loginForm,
                 ),
-              ),
+        ),
       ),
     );
   }

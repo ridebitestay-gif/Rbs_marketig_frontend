@@ -1,28 +1,28 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../cubit/sms_cubit.dart';
 
-class SmsManagementScreen extends ConsumerStatefulWidget {
+class SmsManagementScreen extends StatefulWidget {
   const SmsManagementScreen({super.key});
 
   @override
-  ConsumerState<SmsManagementScreen> createState() =>
-      _SmsManagementScreenState();
+  State<SmsManagementScreen> createState() => _SmsManagementScreenState();
 }
 
-class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
+class _SmsManagementScreenState extends State<SmsManagementScreen> {
   int _tabIndex = 0;
 
   @override
   Widget build(BuildContext context) {
-    final templates = ref.watch(smsTemplatesProvider);
-    final logs = ref.watch(smsLogsProvider);
+    final smsState = context.watch<SmsCubit>().state;
+    final templates = smsState.templates;
+    final logs = smsState.logs;
     final cols = Responsive.gridColumns(
       context,
       mobile: 1,
@@ -36,8 +36,13 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
         PageHeader(
           title: 'SMS Management (DLT Compliant)',
           subtitle:
-              'Manage DLT-registered templates, Sender Headers, IVR event triggers, and SMS delivery logs.',
+              'Manage DLT templates (GET / POST /sms/templates) and delivery logs (GET /sms/logs).',
           actions: [
+            OutlinedButton.icon(
+              onPressed: () => context.read<SmsCubit>().loadAll(),
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Sync API'),
+            ),
             ElevatedButton.icon(
               onPressed: () => _openTemplateDialog(context),
               icon: const Icon(Icons.add_rounded, size: 18),
@@ -94,10 +99,13 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                                   ),
                                 ),
                                 StatusBadge(
-                                  label: t.autoSend ? 'AUTO TRIGGER' : 'MANUAL',
-                                  color: t.autoSend
+                                  label: t.approvalStatus.apiValue
+                                      .toUpperCase(),
+                                  color:
+                                      t.approvalStatus ==
+                                          SmsTemplateApprovalStatus.approved
                                       ? AppColors.success
-                                      : AppColors.info,
+                                      : AppColors.warning,
                                 ),
                               ],
                             ),
@@ -124,7 +132,7 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                                 border: Border.all(color: AppColors.border),
                               ),
                               child: Text(
-                                t.body,
+                                t.content,
                                 style: const TextStyle(fontSize: 12.5),
                               ),
                             ),
@@ -155,9 +163,9 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                                       isDanger: true,
                                     );
                                     if (ok && context.mounted) {
-                                      ref
-                                          .read(smsTemplatesProvider.notifier)
-                                          .deleteTemplate(t.id);
+                                      context.read<SmsCubit>().deleteTemplate(
+                                        t.id,
+                                      );
                                       showAppSnackBar(
                                         context,
                                         'SMS template deleted',
@@ -202,7 +210,7 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                       Text(
-                        l.mobile,
+                        l.mobileNumber,
                         style: const TextStyle(
                           fontSize: 11.5,
                           color: AppColors.textMuted,
@@ -215,13 +223,13 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                 DataCell(_statusBadge(l.status)),
                 DataCell(Text(l.sentAt)),
                 DataCell(
-                  l.status == DeliveryStatus.failed
+                  l.status == SmsLogStatus.failed
                       ? OutlinedButton.icon(
                           onPressed: () {
-                            ref.read(smsLogsProvider.notifier).retryLog(l.id);
+                            context.read<SmsCubit>().retryLog(l.id);
                             showAppSnackBar(
                               context,
-                              'Re-queued SMS for ${l.mobile}',
+                              'Re-queued SMS for ${l.mobileNumber}',
                             );
                           },
                           icon: const Icon(Icons.refresh, size: 16),
@@ -248,7 +256,7 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                     ],
                   ),
                   const SizedBox(height: 4),
-                  Text('${l.mobile} • ${l.templateName}'),
+                  Text('${l.mobileNumber} • ${l.templateName}'),
                   Text(
                     '${l.triggerEvent} • ${l.sentAt}',
                     style: const TextStyle(
@@ -256,11 +264,11 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                       color: AppColors.textMuted,
                     ),
                   ),
-                  if (l.status == DeliveryStatus.failed) ...[
+                  if (l.status == SmsLogStatus.failed) ...[
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
                       onPressed: () {
-                        ref.read(smsLogsProvider.notifier).retryLog(l.id);
+                        context.read<SmsCubit>().retryLog(l.id);
                         showAppSnackBar(context, 'SMS re-queued');
                       },
                       icon: const Icon(Icons.refresh, size: 16),
@@ -275,14 +283,14 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
     );
   }
 
-  Widget _statusBadge(DeliveryStatus s) {
+  Widget _statusBadge(SmsLogStatus s) {
     final color = switch (s) {
-      DeliveryStatus.delivered => AppColors.success,
-      DeliveryStatus.sent => AppColors.info,
-      DeliveryStatus.queued => AppColors.purple,
-      DeliveryStatus.failed => AppColors.danger,
+      SmsLogStatus.delivered => AppColors.success,
+      SmsLogStatus.sent => AppColors.info,
+      SmsLogStatus.queued => AppColors.purple,
+      SmsLogStatus.failed || SmsLogStatus.skippedCompliance => AppColors.danger,
     };
-    return StatusBadge(label: s.name.toUpperCase(), color: color);
+    return StatusBadge(label: s.apiValue.toUpperCase(), color: color);
   }
 
   Future<void> _openTemplateDialog(
@@ -297,7 +305,7 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
     final headerCtrl = TextEditingController(
       text: existing?.senderHeader ?? 'RBSCON',
     );
-    final bodyCtrl = TextEditingController(text: existing?.body ?? '');
+    final bodyCtrl = TextEditingController(text: existing?.content ?? '');
     var trigger = existing?.ivrTrigger ?? 'Press 1 (Interested)';
     var autoSend = existing?.autoSend ?? true;
 
@@ -332,7 +340,7 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                           child: TextFormField(
                             controller: dltCtrl,
                             decoration: const InputDecoration(
-                              labelText: 'DLT Template ID *',
+                              labelText: 'dlt_template_id *',
                             ),
                             validator: (v) => (v == null || v.trim().isEmpty)
                                 ? 'Required'
@@ -344,7 +352,7 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                           child: TextFormField(
                             controller: headerCtrl,
                             decoration: const InputDecoration(
-                              labelText: 'Header *',
+                              labelText: 'sender_header *',
                             ),
                           ),
                         ),
@@ -352,6 +360,7 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       initialValue: trigger,
                       decoration: const InputDecoration(
                         labelText: 'IVR Event Trigger',
@@ -378,9 +387,7 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                     TextFormField(
                       controller: bodyCtrl,
                       maxLines: 3,
-                      decoration: const InputDecoration(
-                        labelText: 'DLT Approved Content *',
-                      ),
+                      decoration: const InputDecoration(labelText: 'content *'),
                       validator: (v) =>
                           (v == null || v.trim().isEmpty) ? 'Required' : null,
                     ),
@@ -401,7 +408,7 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
                 final model = SmsTemplateModel(
                   id:
@@ -411,18 +418,22 @@ class _SmsManagementScreenState extends ConsumerState<SmsManagementScreen> {
                   dltTemplateId: dltCtrl.text.trim(),
                   senderHeader: headerCtrl.text.trim(),
                   ivrTrigger: trigger,
-                  body: bodyCtrl.text.trim(),
-                  isActive: true,
+                  content: bodyCtrl.text.trim(),
+                  approvalStatus:
+                      existing?.approvalStatus ??
+                      SmsTemplateApprovalStatus.pendingDlt,
                   autoSend: autoSend,
                 );
                 if (existing == null) {
-                  ref.read(smsTemplatesProvider.notifier).addTemplate(model);
-                  showAppSnackBar(context, 'SMS template created');
+                  await context.read<SmsCubit>().createTemplate(model);
+                  if (context.mounted) {
+                    showAppSnackBar(context, 'SMS template created');
+                  }
                 } else {
-                  ref.read(smsTemplatesProvider.notifier).updateTemplate(model);
+                  context.read<SmsCubit>().updateTemplate(model);
                   showAppSnackBar(context, 'SMS template updated');
                 }
-                Navigator.of(ctx).pop();
+                if (ctx.mounted) Navigator.of(ctx).pop();
               },
               child: Text(existing == null ? 'Create' : 'Save'),
             ),

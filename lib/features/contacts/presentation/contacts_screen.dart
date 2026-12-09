@@ -1,22 +1,23 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../categories/cubit/categories_cubit.dart';
+import '../cubit/contacts_cubit.dart';
 
-class ContactsScreen extends ConsumerStatefulWidget {
+class ContactsScreen extends StatefulWidget {
   const ContactsScreen({super.key});
 
   @override
-  ConsumerState<ContactsScreen> createState() => _ContactsScreenState();
+  State<ContactsScreen> createState() => _ContactsScreenState();
 }
 
-class _ContactsScreenState extends ConsumerState<ContactsScreen> {
+class _ContactsScreenState extends State<ContactsScreen> {
   String _search = '';
   String _categoryFilter = 'ALL';
   String _eligibilityFilter = 'ALL';
@@ -24,22 +25,23 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final contacts = ref.watch(contactsProvider);
-    final categories = ref.watch(categoriesProvider);
+    final contacts = context.watch<ContactsCubit>().state.items;
+    final categories = context.watch<CategoriesCubit>().state.items;
 
     var filtered = contacts.where((c) {
       final matchesSearch =
           _search.isEmpty ||
-          c.businessName.toLowerCase().contains(_search.toLowerCase()) ||
+          c.organizationName.toLowerCase().contains(_search.toLowerCase()) ||
           c.contactPerson.toLowerCase().contains(_search.toLowerCase()) ||
-          c.mobile.contains(_search) ||
+          c.mobileNumber.contains(_search) ||
           c.city.toLowerCase().contains(_search.toLowerCase());
       final matchesCategory =
           _categoryFilter == 'ALL' || c.categoryName == _categoryFilter;
       final matchesEligibility = switch (_eligibilityFilter) {
         'ELIGIBLE' => c.isEligibleForCalling,
         'PENDING' => c.consentStatus == ConsentStatus.pending,
-        'BLOCKED' => c.isDnd || c.isSuppressed,
+        'BLOCKED' =>
+          c.isDnd || c.isSuppressed || c.consentStatus == ConsentStatus.revoked,
         _ => true,
       };
       return matchesSearch && matchesCategory && matchesEligibility;
@@ -47,8 +49,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
 
     filtered.sort(
       (a, b) => _sortAsc
-          ? a.businessName.compareTo(b.businessName)
-          : b.businessName.compareTo(a.businessName),
+          ? a.organizationName.compareTo(b.organizationName)
+          : b.organizationName.compareTo(a.organizationName),
     );
 
     return Column(
@@ -57,10 +59,15 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
         PageHeader(
           title: 'Contact Management',
           subtitle:
-              'Search, verify consent proofs, and manage partner contacts across all categories.',
+              'Search, verify consent proofs, and manage partner contacts (GET / POST /contacts).',
           actions: [
             OutlinedButton.icon(
-              onPressed: () => context.go('/csv-import'),
+              onPressed: () => context.read<ContactsCubit>().loadContacts(),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Sync API'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => context.push('/csv-import'),
               icon: const Icon(Icons.upload_file_rounded, size: 18),
               label: const Text('CSV Import Wizard'),
             ),
@@ -82,7 +89,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                 width: Responsive.isMobile(context) ? double.infinity : 270,
                 child: TextField(
                   decoration: const InputDecoration(
-                    hintText: 'Search name, mobile, city...',
+                    hintText: 'Search organization, mobile, city...',
                     prefixIcon: Icon(Icons.search),
                   ),
                   onChanged: (v) => setState(() => _search = v),
@@ -91,6 +98,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
               SizedBox(
                 width: Responsive.isMobile(context) ? double.infinity : 190,
                 child: DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: _categoryFilter,
                   decoration: const InputDecoration(labelText: 'Category'),
                   items: [
@@ -109,6 +117,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
               SizedBox(
                 width: Responsive.isMobile(context) ? double.infinity : 190,
                 child: DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: _eligibilityFilter,
                   decoration: const InputDecoration(
                     labelText: 'Calling Status',
@@ -125,7 +134,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                     ),
                     DropdownMenuItem(
                       value: 'BLOCKED',
-                      child: Text('DND / Suppressed'),
+                      child: Text('DND / Revoked'),
                     ),
                   ],
                   onChanged: (v) {
@@ -152,7 +161,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
           emptyMessage:
               'Adjust your filters or import verified contacts via CSV.',
           columns: const [
-            DataColumn(label: Text('Business / Organization')),
+            DataColumn(label: Text('Organization')),
             DataColumn(label: Text('Contact Person')),
             DataColumn(label: Text('Mobile')),
             DataColumn(label: Text('Category')),
@@ -167,7 +176,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      contact.businessName,
+                      contact.organizationName,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     Text(
@@ -196,7 +205,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                   ],
                 ),
               ),
-              DataCell(Text(contact.mobile)),
+              DataCell(Text(contact.mobileNumber)),
               DataCell(
                 StatusBadge(
                   label: contact.categoryName,
@@ -243,7 +252,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                   runSpacing: 6,
                   children: [
                     Text(
-                      contact.businessName,
+                      contact.organizationName,
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 15,
@@ -259,7 +268,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${contact.mobile} • ${contact.city} • ${contact.categoryName}',
+                  '${contact.mobileNumber} • ${contact.city} • ${contact.categoryName}',
                   style: const TextStyle(
                     fontSize: 12,
                     color: AppColors.textMuted,
@@ -308,18 +317,18 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     switch (c.consentStatus) {
       case ConsentStatus.approved:
         return const StatusBadge(
-          label: 'ELIGIBLE',
+          label: 'APPROVED',
           color: AppColors.success,
           icon: Icons.verified_outlined,
         );
       case ConsentStatus.pending:
         return const StatusBadge(
-          label: 'PENDING CONSENT',
+          label: 'PENDING',
           color: AppColors.warning,
           icon: Icons.hourglass_top_rounded,
         );
-      case ConsentStatus.denied:
-        return const StatusBadge(label: 'DENIED', color: AppColors.danger);
+      case ConsentStatus.revoked:
+        return const StatusBadge(label: 'REVOKED', color: AppColors.danger);
     }
   }
 
@@ -330,12 +339,12 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     final ok = await showConfirmDialog(
       context,
       title: 'Delete Contact',
-      message: 'Remove ${contact.businessName} (${contact.mobile})?',
+      message: 'Remove ${contact.organizationName} (${contact.mobileNumber})?',
       confirmLabel: 'Delete',
       isDanger: true,
     );
     if (ok && context.mounted) {
-      ref.read(contactsProvider.notifier).deleteContact(contact.id);
+      context.read<ContactsCubit>().deleteContact(contact.id);
       showAppSnackBar(context, 'Contact deleted');
     }
   }
@@ -346,11 +355,15 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     ContactModel? existing,
   }) async {
     final formKey = GlobalKey<FormState>();
-    final bizCtrl = TextEditingController(text: existing?.businessName ?? '');
+    final bizCtrl = TextEditingController(
+      text: existing?.organizationName ?? '',
+    );
     final personCtrl = TextEditingController(
       text: existing?.contactPerson ?? '',
     );
-    final mobileCtrl = TextEditingController(text: existing?.mobile ?? '+91');
+    final mobileCtrl = TextEditingController(
+      text: existing?.mobileNumber ?? '+91',
+    );
     final cityCtrl = TextEditingController(text: existing?.city ?? 'Pune');
     final typeCtrl = TextEditingController(
       text: existing?.contactType ?? 'Owner',
@@ -380,7 +393,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                     TextFormField(
                       controller: bizCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Business / Hospital / Hotel Name *',
+                        labelText: 'Organization / Hospital Name *',
                       ),
                       validator: (v) =>
                           (v == null || v.trim().isEmpty) ? 'Required' : null,
@@ -398,7 +411,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                     TextFormField(
                       controller: mobileCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Mobile Number (+91...) *',
+                        labelText: 'Mobile Number (+91XXXXXXXXXX) *',
                       ),
                       validator: (v) {
                         if (v == null || v.trim().length < 10) {
@@ -423,7 +436,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                           child: TextFormField(
                             controller: typeCtrl,
                             decoration: const InputDecoration(
-                              labelText: 'Contact Role',
+                              labelText: 'Contact Type',
                             ),
                           ),
                         ),
@@ -431,6 +444,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       initialValue: catName,
                       decoration: const InputDecoration(labelText: 'Category'),
                       items: [
@@ -443,6 +457,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<ConsentStatus>(
+                      isExpanded: true,
                       initialValue: consent,
                       decoration: const InputDecoration(
                         labelText: 'Consent Status',
@@ -450,15 +465,15 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                       items: const [
                         DropdownMenuItem(
                           value: ConsentStatus.approved,
-                          child: Text('Approved (Verified Consent)'),
+                          child: Text('approved (Verified Consent)'),
                         ),
                         DropdownMenuItem(
                           value: ConsentStatus.pending,
-                          child: Text('Pending Verification'),
+                          child: Text('pending (Verification Needed)'),
                         ),
                         DropdownMenuItem(
-                          value: ConsentStatus.denied,
-                          child: Text('Denied / Opt-out'),
+                          value: ConsentStatus.revoked,
+                          child: Text('revoked (Opt-out)'),
                         ),
                       ],
                       onChanged: (v) {
@@ -489,54 +504,52 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
                 final matchedCat = categories
                     .where((c) => c.name == catName)
                     .firstOrNull;
                 if (existing == null) {
-                  ref
-                      .read(contactsProvider.notifier)
-                      .addContact(
-                        ContactModel(
-                          id: 'cnt_${DateTime.now().millisecondsSinceEpoch}',
-                          businessName: bizCtrl.text.trim(),
-                          contactPerson: personCtrl.text.trim(),
-                          mobile: mobileCtrl.text.trim(),
-                          city: cityCtrl.text.trim(),
-                          categoryId: matchedCat?.id ?? 'cat_hosp',
-                          categoryName: catName,
-                          contactType: typeCtrl.text.trim(),
-                          source: 'Admin Manual Entry',
-                          consentStatus: consent,
-                          consentDate: '2026-12-07',
-                          consentProof: proofCtrl.text.trim(),
-                          isDnd: isDnd,
-                          isSuppressed: isDnd,
-                        ),
-                      );
-                  showAppSnackBar(context, 'Contact added');
+                  await context.read<ContactsCubit>().addContact(
+                    ContactModel(
+                      id: 'cnt_${DateTime.now().millisecondsSinceEpoch}',
+                      organizationName: bizCtrl.text.trim(),
+                      contactPerson: personCtrl.text.trim(),
+                      mobileNumber: mobileCtrl.text.trim(),
+                      city: cityCtrl.text.trim(),
+                      categoryId: matchedCat?.id ?? '1',
+                      categoryName: catName,
+                      contactType: typeCtrl.text.trim(),
+                      source: 'Admin Manual Entry',
+                      consentStatus: consent,
+                      consentDate: '2026-12-08',
+                      consentProof: proofCtrl.text.trim(),
+                      isDnd: isDnd,
+                      isSuppressed: isDnd,
+                    ),
+                  );
+                  if (context.mounted) {
+                    showAppSnackBar(context, 'Contact saved');
+                  }
                 } else {
-                  ref
-                      .read(contactsProvider.notifier)
-                      .updateContact(
-                        existing.copyWith(
-                          businessName: bizCtrl.text.trim(),
-                          contactPerson: personCtrl.text.trim(),
-                          mobile: mobileCtrl.text.trim(),
-                          city: cityCtrl.text.trim(),
-                          categoryId: matchedCat?.id ?? existing.categoryId,
-                          categoryName: catName,
-                          contactType: typeCtrl.text.trim(),
-                          consentStatus: consent,
-                          consentProof: proofCtrl.text.trim(),
-                          isDnd: isDnd,
-                          isSuppressed: isDnd,
-                        ),
-                      );
+                  context.read<ContactsCubit>().updateContact(
+                    existing.copyWith(
+                      organizationName: bizCtrl.text.trim(),
+                      contactPerson: personCtrl.text.trim(),
+                      mobileNumber: mobileCtrl.text.trim(),
+                      city: cityCtrl.text.trim(),
+                      categoryId: matchedCat?.id ?? existing.categoryId,
+                      categoryName: catName,
+                      contactType: typeCtrl.text.trim(),
+                      consentStatus: consent,
+                      consentProof: proofCtrl.text.trim(),
+                      isDnd: isDnd,
+                      isSuppressed: isDnd,
+                    ),
+                  );
                   showAppSnackBar(context, 'Contact updated');
                 }
-                Navigator.of(ctx).pop();
+                if (ctx.mounted) Navigator.of(ctx).pop();
               },
               child: Text(existing == null ? 'Save Contact' : 'Update'),
             ),

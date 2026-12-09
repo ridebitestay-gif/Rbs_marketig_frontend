@@ -1,25 +1,25 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../cubit/audit_logs_cubit.dart';
 
-class AuditLogsScreen extends ConsumerStatefulWidget {
+class AuditLogsScreen extends StatefulWidget {
   const AuditLogsScreen({super.key});
 
   @override
-  ConsumerState<AuditLogsScreen> createState() => _AuditLogsScreenState();
+  State<AuditLogsScreen> createState() => _AuditLogsScreenState();
 }
 
-class _AuditLogsScreenState extends ConsumerState<AuditLogsScreen> {
+class _AuditLogsScreenState extends State<AuditLogsScreen> {
   String _search = '';
 
   @override
   Widget build(BuildContext context) {
-    final logs = ref.watch(auditLogsProvider);
+    final logs = context.watch<AuditLogsCubit>().state.items;
     final filtered = logs.where((l) {
       return _search.isEmpty ||
           l.actorName.toLowerCase().contains(_search.toLowerCase()) ||
@@ -34,7 +34,14 @@ class _AuditLogsScreenState extends ConsumerState<AuditLogsScreen> {
         PageHeader(
           title: 'Audit Logs',
           subtitle:
-              'Immutable activity trail of admin logins, CSV approvals, campaign controls, and compliance changes.',
+              'Immutable activity trail (GET /audit-logs?page=1&limit=20).',
+          actions: [
+            OutlinedButton.icon(
+              onPressed: () => context.read<AuditLogsCubit>().loadLogs(),
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Sync API'),
+            ),
+          ],
         ),
         SaasCard(
           padding: const EdgeInsets.all(14),

@@ -1,29 +1,29 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../cubit/campaigns_cubit.dart';
 
-class CampaignListScreen extends ConsumerStatefulWidget {
+class CampaignListScreen extends StatefulWidget {
   const CampaignListScreen({super.key});
 
   @override
-  ConsumerState<CampaignListScreen> createState() => _CampaignListScreenState();
+  State<CampaignListScreen> createState() => _CampaignListScreenState();
 }
 
-class _CampaignListScreenState extends ConsumerState<CampaignListScreen> {
+class _CampaignListScreenState extends State<CampaignListScreen> {
   String _search = '';
   CampaignStatus? _statusFilter;
 
   @override
   Widget build(BuildContext context) {
-    final campaigns = ref.watch(campaignsProvider);
-    final filtered = campaigns.where((c) {
+    final campaignsState = context.watch<CampaignsCubit>().state;
+    final filtered = campaignsState.items.where((c) {
       final matchSearch =
           _search.isEmpty ||
           c.name.toLowerCase().contains(_search.toLowerCase()) ||
@@ -38,10 +38,15 @@ class _CampaignListScreenState extends ConsumerState<CampaignListScreen> {
         PageHeader(
           title: 'Campaign Management',
           subtitle:
-              'Create, validate, schedule, pause, and monitor outbound calling campaigns.',
+              'Create, validate, schedule, pause, and monitor outbound calling campaigns (GET / POST /campaigns).',
           actions: [
+            OutlinedButton.icon(
+              onPressed: () => context.read<CampaignsCubit>().loadCampaigns(),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Sync API'),
+            ),
             ElevatedButton.icon(
-              onPressed: () => context.go('/campaigns/create'),
+              onPressed: () => context.push('/campaigns/create'),
               icon: const Icon(Icons.add_rounded, size: 18),
               label: const Text('Create Campaign'),
             ),
@@ -67,6 +72,7 @@ class _CampaignListScreenState extends ConsumerState<CampaignListScreen> {
               SizedBox(
                 width: Responsive.isMobile(context) ? double.infinity : 210,
                 child: DropdownButtonFormField<CampaignStatus?>(
+                  isExpanded: true,
                   initialValue: _statusFilter,
                   decoration: const InputDecoration(labelText: 'Status'),
                   items: [
@@ -77,7 +83,7 @@ class _CampaignListScreenState extends ConsumerState<CampaignListScreen> {
                     for (final s in CampaignStatus.values)
                       DropdownMenuItem(
                         value: s,
-                        child: Text(s.name.toUpperCase()),
+                        child: Text(s.apiValue.toUpperCase()),
                       ),
                   ],
                   onChanged: (v) => setState(() => _statusFilter = v),
@@ -94,7 +100,7 @@ class _CampaignListScreenState extends ConsumerState<CampaignListScreen> {
             message:
                 'Create a new calling campaign using the multi-step wizard.',
             actionLabel: 'Create Campaign',
-            onAction: () => context.go('/campaigns/create'),
+            onAction: () => context.push('/campaigns/create'),
           )
         else
           for (final c in filtered) ...[
@@ -132,14 +138,16 @@ class _CampaignListScreenState extends ConsumerState<CampaignListScreen> {
                         spacing: 8,
                         runSpacing: 6,
                         children: [
-                          if (c.complianceApproved)
-                            const StatusBadge(
-                              label: 'COMPLIANCE VERIFIED',
-                              color: AppColors.success,
-                              icon: Icons.verified_outlined,
-                            ),
                           StatusBadge(
-                            label: c.status.name.toUpperCase(),
+                            label:
+                                'COMPLIANCE: ${c.complianceStatus.apiValue.toUpperCase()}',
+                            color: c.complianceApproved
+                                ? AppColors.success
+                                : AppColors.warning,
+                            icon: Icons.verified_outlined,
+                          ),
+                          StatusBadge(
+                            label: c.status.apiValue.toUpperCase(),
                             color: statusColor(c.status),
                           ),
                         ],
@@ -155,7 +163,10 @@ class _CampaignListScreenState extends ConsumerState<CampaignListScreen> {
                       _MetricPill('Completed', '${c.completedCalls}'),
                       _MetricPill('Answered', '${c.answeredCalls}'),
                       _MetricPill('Interested', '${c.interestedLeads}'),
-                      _MetricPill('Window', '${c.startTime} – ${c.endTime}'),
+                      _MetricPill(
+                        'Window',
+                        '${c.windowStartTime} – ${c.windowEndTime}',
+                      ),
                       _MetricPill(
                         'Concurrency',
                         '${c.maxConcurrentCalls} calls',
@@ -180,41 +191,60 @@ class _CampaignListScreenState extends ConsumerState<CampaignListScreen> {
                     runSpacing: 8,
                     children: [
                       ElevatedButton.icon(
-                        onPressed: () => context.go('/campaigns/${c.id}'),
+                        onPressed: () => context.push('/campaigns/${c.id}'),
                         icon: const Icon(Icons.visibility_outlined, size: 17),
                         label: const Text('Details'),
                       ),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final msg = await context
+                              .read<CampaignsCubit>()
+                              .validateCampaign(c.id);
+                          if (context.mounted) showAppSnackBar(context, msg);
+                        },
+                        icon: const Icon(Icons.fact_check_outlined, size: 17),
+                        label: const Text('Validate'),
+                      ),
                       if (c.status == CampaignStatus.running)
                         OutlinedButton.icon(
-                          onPressed: () {
-                            ref
-                                .read(campaignsProvider.notifier)
-                                .updateStatus(c.id, CampaignStatus.paused);
-                            showAppSnackBar(context, '${c.name} paused');
+                          onPressed: () async {
+                            await context.read<CampaignsCubit>().pauseCampaign(
+                              c.id,
+                            );
+                            if (context.mounted) {
+                              showAppSnackBar(context, '${c.name} paused');
+                            }
                           },
                           icon: const Icon(Icons.pause_rounded, size: 17),
                           label: const Text('Pause'),
                         ),
-                      if (c.status == CampaignStatus.paused ||
-                          c.status == CampaignStatus.scheduled ||
+                      if (c.status == CampaignStatus.paused)
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await context.read<CampaignsCubit>().resumeCampaign(
+                              c.id,
+                            );
+                            if (context.mounted) {
+                              showAppSnackBar(context, '${c.name} resumed');
+                            }
+                          },
+                          icon: const Icon(Icons.play_arrow_rounded, size: 17),
+                          label: const Text('Resume'),
+                        ),
+                      if (c.status == CampaignStatus.scheduled ||
                           c.status == CampaignStatus.approved ||
                           c.status == CampaignStatus.draft)
                         OutlinedButton.icon(
-                          onPressed: () {
-                            ref
-                                .read(campaignsProvider.notifier)
-                                .updateStatus(c.id, CampaignStatus.running);
-                            showAppSnackBar(
-                              context,
-                              '${c.name} started in Mock Queue',
+                          onPressed: () async {
+                            await context.read<CampaignsCubit>().startCampaign(
+                              c.id,
                             );
+                            if (context.mounted) {
+                              showAppSnackBar(context, '${c.name} started');
+                            }
                           },
                           icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                          label: Text(
-                            c.status == CampaignStatus.paused
-                                ? 'Resume'
-                                : 'Start',
-                          ),
+                          label: const Text('Start'),
                         ),
                       OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
@@ -224,15 +254,12 @@ class _CampaignListScreenState extends ConsumerState<CampaignListScreen> {
                           final ok = await showConfirmDialog(
                             context,
                             title: 'Delete Campaign',
-                            message:
-                                'Delete campaign "${c.name}" from demo workspace?',
+                            message: 'Delete campaign "${c.name}"?',
                             confirmLabel: 'Delete',
                             isDanger: true,
                           );
                           if (ok && context.mounted) {
-                            ref
-                                .read(campaignsProvider.notifier)
-                                .deleteCampaign(c.id);
+                            context.read<CampaignsCubit>().deleteCampaign(c.id);
                             showAppSnackBar(context, 'Campaign deleted');
                           }
                         },

@@ -1,28 +1,54 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../live_monitoring/cubit/calling_monitor_cubit.dart';
+import '../cubit/campaigns_cubit.dart';
 
-class CampaignDetailsScreen extends ConsumerWidget {
+class CampaignDetailsScreen extends StatefulWidget {
   const CampaignDetailsScreen({super.key, required this.campaignId});
 
   final String campaignId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final campaigns = ref.watch(campaignsProvider);
-    final calls = ref
-        .watch(callsProvider)
-        .where((c) => c.campaignId == campaignId)
+  State<CampaignDetailsScreen> createState() => _CampaignDetailsScreenState();
+}
+
+class _CampaignDetailsScreenState extends State<CampaignDetailsScreen> {
+  Map<String, dynamic>? _analytics;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() async {
+      if (!mounted) return;
+      final data = await context.read<CampaignsCubit>().fetchAnalytics(
+        widget.campaignId,
+      );
+      if (mounted && data != null) {
+        setState(() => _analytics = data);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final campaigns = context.watch<CampaignsCubit>().state.items;
+    final calls = context
+        .watch<CallingMonitorCubit>()
+        .state
+        .calls
+        .where((c) => c.campaignId == widget.campaignId)
         .toList();
 
-    final campaign = campaigns.where((c) => c.id == campaignId).firstOrNull;
+    final campaign = campaigns
+        .where((c) => c.id == widget.campaignId)
+        .firstOrNull;
 
     if (campaign == null) {
       return EmptyStateWidget(
@@ -30,7 +56,7 @@ class CampaignDetailsScreen extends ConsumerWidget {
         title: 'Campaign not found',
         message: 'The selected campaign may have been deleted.',
         actionLabel: 'Back to Campaigns',
-        onAction: () => context.go('/campaigns'),
+        onAction: () => context.pop(),
       );
     }
 
@@ -47,44 +73,70 @@ class CampaignDetailsScreen extends ConsumerWidget {
         PageHeader(
           title: campaign.name,
           subtitle:
-              '${campaign.categoryName} • ${campaign.ivrFlowName} • ${campaign.scheduleDate} (${campaign.startTime} – ${campaign.endTime})',
+              '${campaign.categoryName} • ${campaign.ivrFlowName} • ${campaign.startDate} to ${campaign.endDate} (${campaign.windowStartTime} – ${campaign.windowEndTime})',
           actions: [
             OutlinedButton.icon(
-              onPressed: () => context.go('/campaigns'),
+              onPressed: () => context.pop(),
               icon: const Icon(Icons.arrow_back, size: 17),
-              label: const Text('All Campaigns'),
+              label: const Text('Back'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final msg = await context
+                    .read<CampaignsCubit>()
+                    .validateCampaign(campaign.id);
+                if (context.mounted) showAppSnackBar(context, msg);
+              },
+              icon: const Icon(Icons.fact_check_outlined, size: 17),
+              label: const Text('Validate'),
             ),
             if (campaign.status == CampaignStatus.running)
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.warning,
                 ),
-                onPressed: () {
-                  ref
-                      .read(campaignsProvider.notifier)
-                      .updateStatus(campaign.id, CampaignStatus.paused);
-                  showAppSnackBar(context, 'Campaign paused');
+                onPressed: () async {
+                  await context.read<CampaignsCubit>().pauseCampaign(
+                    campaign.id,
+                  );
+                  if (context.mounted) {
+                    showAppSnackBar(context, 'Campaign paused');
+                  }
                 },
                 icon: const Icon(Icons.pause_rounded, size: 18),
                 label: const Text('Pause Campaign'),
+              )
+            else if (campaign.status == CampaignStatus.paused)
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.success,
+                ),
+                onPressed: () async {
+                  await context.read<CampaignsCubit>().resumeCampaign(
+                    campaign.id,
+                  );
+                  if (context.mounted) {
+                    showAppSnackBar(context, 'Campaign resumed');
+                  }
+                },
+                icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                label: const Text('Resume Campaign'),
               )
             else if (campaign.status != CampaignStatus.completed)
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.success,
                 ),
-                onPressed: () {
-                  ref
-                      .read(campaignsProvider.notifier)
-                      .updateStatus(campaign.id, CampaignStatus.running);
-                  showAppSnackBar(context, 'Campaign running in Mock Queue');
+                onPressed: () async {
+                  await context.read<CampaignsCubit>().startCampaign(
+                    campaign.id,
+                  );
+                  if (context.mounted) {
+                    showAppSnackBar(context, 'Campaign started');
+                  }
                 },
                 icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                label: Text(
-                  campaign.status == CampaignStatus.paused
-                      ? 'Resume Campaign'
-                      : 'Start Campaign',
-                ),
+                label: const Text('Start Campaign'),
               ),
           ],
         ),
@@ -92,17 +144,25 @@ class CampaignDetailsScreen extends ConsumerWidget {
           builder: (context, constraints) {
             const spacing = 14.0;
             final w = (constraints.maxWidth - spacing * (cols - 1)) / cols;
+            final totalRec =
+                _analytics?['totalRecipients'] ?? campaign.eligibleContacts;
+            final totalAtt =
+                _analytics?['totalAttempts'] ?? campaign.completedCalls;
+            final interested =
+                _analytics?['interestedCount'] ?? campaign.interestedLeads;
+            final optOut = _analytics?['optOutCount'] ?? 0;
+
             final cards = [
               KpiStatCard(
-                title: 'Eligible Contacts',
-                value: '${campaign.eligibleContacts}',
+                title: 'Eligible Recipients',
+                value: '$totalRec',
                 subtitle: 'Out of ${campaign.totalContacts} total uploaded',
                 icon: Icons.people_outline,
                 accentColor: AppColors.primary,
               ),
               KpiStatCard(
-                title: 'Completed Calls',
-                value: '${campaign.completedCalls}',
+                title: 'Total Attempts',
+                value: '$totalAtt',
                 subtitle:
                     '${(campaign.progress * 100).toStringAsFixed(0)}% queue completed',
                 icon: Icons.phone_forwarded_rounded,
@@ -110,14 +170,14 @@ class CampaignDetailsScreen extends ConsumerWidget {
               ),
               KpiStatCard(
                 title: 'Interested Leads',
-                value: '${campaign.interestedLeads}',
+                value: '$interested',
                 subtitle: 'Press 1 DTMF responses',
                 icon: Icons.thumb_up_alt_outlined,
                 accentColor: AppColors.success,
               ),
               KpiStatCard(
-                title: 'Failed Calls',
-                value: '${campaign.failedCalls}',
+                title: 'Failed / Opt-Out',
+                value: '${campaign.failedCalls} / $optOut',
                 subtitle: 'Max attempts: ${campaign.maxAttempts}',
                 icon: Icons.error_outline,
                 accentColor: AppColors.danger,
@@ -149,9 +209,21 @@ class CampaignDetailsScreen extends ConsumerWidget {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  StatusBadge(
-                    label: campaign.status.name.toUpperCase(),
-                    color: statusColor(campaign.status),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      StatusBadge(
+                        label:
+                            'COMPLIANCE: ${campaign.complianceStatus.apiValue.toUpperCase()}',
+                        color: campaign.complianceApproved
+                            ? AppColors.success
+                            : AppColors.warning,
+                      ),
+                      StatusBadge(
+                        label: campaign.status.apiValue.toUpperCase(),
+                        color: statusColor(campaign.status),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -164,8 +236,8 @@ class CampaignDetailsScreen extends ConsumerWidget {
                   _DetailKv('Voice Asset', campaign.voiceTitle),
                   _DetailKv('IVR Flow', campaign.ivrFlowName),
                   _DetailKv(
-                    'Max Concurrent Calls',
-                    '${campaign.maxConcurrentCalls}',
+                    'Max Concurrent / CPS',
+                    '${campaign.maxConcurrentCalls} / ${campaign.callsPerSecond} cps',
                   ),
                   _DetailKv(
                     'Retry Interval',
@@ -198,7 +270,7 @@ class CampaignDetailsScreen extends ConsumerWidget {
                     ),
                   ),
                   TextButton(
-                    onPressed: () => context.go('/call-history'),
+                    onPressed: () => context.push('/call-history'),
                     child: const Text('Full Call History'),
                   ),
                 ],
@@ -206,7 +278,7 @@ class CampaignDetailsScreen extends ConsumerWidget {
               const SizedBox(height: 10),
               if (calls.isEmpty)
                 const Text(
-                  'No mock call attempts recorded yet for this campaign.',
+                  'No call attempts recorded yet for this campaign.',
                   style: TextStyle(color: AppColors.textMuted),
                 )
               else
@@ -224,13 +296,13 @@ class CampaignDetailsScreen extends ConsumerWidget {
                       ),
                     ),
                     title: Text(
-                      '${call.businessName} (${call.contactName})',
+                      '${call.organizationName} (${call.contactName})',
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
-                    subtitle: Text('${call.mobile} • ${call.notes}'),
+                    subtitle: Text('${call.mobileNumber} • ${call.notes}'),
                     trailing: StatusBadge(
-                      label: call.state.name.toUpperCase(),
-                      color: call.state == CallState.completed
+                      label: call.status.apiValue.toUpperCase(),
+                      color: call.status == CallAttemptStatus.completed
                           ? AppColors.success
                           : AppColors.info,
                     ),

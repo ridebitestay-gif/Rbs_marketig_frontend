@@ -1,27 +1,28 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../campaigns/cubit/campaigns_cubit.dart';
+import '../../system_settings/cubit/system_settings_cubit.dart';
 
-class CallingSchedulerScreen extends ConsumerWidget {
+class CallingSchedulerScreen extends StatelessWidget {
   const CallingSchedulerScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final campaigns = ref.watch(campaignsProvider);
-    final settings = ref.watch(systemSettingsProvider);
+  Widget build(BuildContext context) {
+    final campaigns = context.watch<CampaignsCubit>().state.items;
+    final settings = context.watch<SystemSettingsCubit>().state;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        PageHeader(
+        const PageHeader(
           title: 'Calling Scheduler & Queue Limits',
           subtitle:
-              'Configure campaign calling windows, allowed days, concurrency limits, and retry intervals.',
+              'Configure campaign calling windows, allowed days, concurrency limits, CPS, and retry intervals.',
         ),
         SaasCard(
           color: AppColors.primaryLight,
@@ -81,7 +82,7 @@ class CallingSchedulerScreen extends ConsumerWidget {
                           ),
                         ),
                         Text(
-                          'Date: ${c.scheduleDate} • Window: ${c.startTime} – ${c.endTime}',
+                          'Dates: ${c.startDate} to ${c.endDate} • Window: ${c.windowStartTime} – ${c.windowEndTime}',
                           style: const TextStyle(
                             fontSize: 12.5,
                             color: AppColors.textMuted,
@@ -90,7 +91,7 @@ class CallingSchedulerScreen extends ConsumerWidget {
                       ],
                     ),
                     StatusBadge(
-                      label: c.status.name.toUpperCase(),
+                      label: c.status.apiValue.toUpperCase(),
                       color: statusColor(c.status),
                     ),
                   ],
@@ -101,18 +102,23 @@ class CallingSchedulerScreen extends ConsumerWidget {
                   runSpacing: 8,
                   children: [
                     Chip(label: Text('Concurrent: ${c.maxConcurrentCalls}')),
+                    Chip(label: Text('CPS: ${c.callsPerSecond}/s')),
                     Chip(label: Text('Max Retries: ${c.maxAttempts}')),
                     Chip(
                       label: Text('Retry Delay: ${c.retryIntervalMinutes}m'),
                     ),
-                    Chip(label: Text('Days: ${c.allowedDays.join(", ")}')),
+                    Chip(
+                      label: Text(
+                        'Days: ${c.allowedDays.map((d) => d.toUpperCase()).join(", ")}',
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
                 Align(
                   alignment: Alignment.centerRight,
                   child: ElevatedButton.icon(
-                    onPressed: () => _openEditScheduleDialog(context, ref, c),
+                    onPressed: () => _openEditScheduleDialog(context, c),
                     icon: const Icon(Icons.edit_calendar_outlined, size: 17),
                     label: const Text('Edit Schedule & Limits'),
                   ),
@@ -128,13 +134,14 @@ class CallingSchedulerScreen extends ConsumerWidget {
 
   Future<void> _openEditScheduleDialog(
     BuildContext context,
-    WidgetRef ref,
     CampaignModel c,
   ) async {
-    var date = c.scheduleDate;
-    var start = c.startTime;
-    var end = c.endTime;
+    var startDate = c.startDate;
+    var endDate = c.endDate;
+    var start = c.windowStartTime;
+    var end = c.windowEndTime;
     var concurrent = c.maxConcurrentCalls;
+    var cps = c.callsPerSecond;
     var attempts = c.maxAttempts;
     var retryMin = c.retryIntervalMinutes;
     final days = Set<String>.from(c.allowedDays);
@@ -159,19 +166,37 @@ class CallingSchedulerScreen extends ConsumerWidget {
                         onPressed: () async {
                           final picked = await showDatePicker(
                             context: ctx,
-                            initialDate: DateTime(2026, 12, 8),
+                            initialDate: DateTime(2026, 12, 10),
                             firstDate: DateTime(2026, 1, 1),
                             lastDate: DateTime(2028, 12, 31),
                           );
                           if (picked != null) {
                             setDialogState(() {
-                              date =
+                              startDate =
                                   '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
                             });
                           }
                         },
                         icon: const Icon(Icons.calendar_month, size: 16),
-                        label: Text(date),
+                        label: Text('Start: $startDate'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate: DateTime(2026, 12, 20),
+                            firstDate: DateTime(2026, 1, 1),
+                            lastDate: DateTime(2028, 12, 31),
+                          );
+                          if (picked != null) {
+                            setDialogState(() {
+                              endDate =
+                                  '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+                            });
+                          }
+                        },
+                        icon: const Icon(Icons.event, size: 16),
+                        label: Text('End: $endDate'),
                       ),
                       OutlinedButton.icon(
                         onPressed: () async {
@@ -179,12 +204,15 @@ class CallingSchedulerScreen extends ConsumerWidget {
                             context: ctx,
                             initialTime: const TimeOfDay(hour: 10, minute: 0),
                           );
-                          if (t != null && ctx.mounted) {
-                            setDialogState(() => start = t.format(ctx));
+                          if (t != null) {
+                            setDialogState(() {
+                              start =
+                                  '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:00';
+                            });
                           }
                         },
                         icon: const Icon(Icons.schedule, size: 16),
-                        label: Text('Start: $start'),
+                        label: Text('From: $start'),
                       ),
                       OutlinedButton.icon(
                         onPressed: () async {
@@ -192,12 +220,15 @@ class CallingSchedulerScreen extends ConsumerWidget {
                             context: ctx,
                             initialTime: const TimeOfDay(hour: 17, minute: 0),
                           );
-                          if (t != null && ctx.mounted) {
-                            setDialogState(() => end = t.format(ctx));
+                          if (t != null) {
+                            setDialogState(() {
+                              end =
+                                  '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:00';
+                            });
                           }
                         },
                         icon: const Icon(Icons.schedule, size: 16),
-                        label: Text('End: $end'),
+                        label: Text('To: $end'),
                       ),
                     ],
                   ),
@@ -212,16 +243,16 @@ class CallingSchedulerScreen extends ConsumerWidget {
                     runSpacing: 6,
                     children: [
                       for (final d in [
-                        'Mon',
-                        'Tue',
-                        'Wed',
-                        'Thu',
-                        'Fri',
-                        'Sat',
-                        'Sun',
+                        'mon',
+                        'tue',
+                        'wed',
+                        'thu',
+                        'fri',
+                        'sat',
+                        'sun',
                       ])
                         FilterChip(
-                          label: Text(d),
+                          label: Text(d.toUpperCase()),
                           selected: days.contains(d),
                           onSelected: (sel) => setDialogState(() {
                             if (sel) {
@@ -234,7 +265,7 @@ class CallingSchedulerScreen extends ConsumerWidget {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  Text('Max Concurrent Calls: $concurrent'),
+                  Text('Max Concurrent Calls: $concurrent (CPS: $cps)'),
                   Slider(
                     value: concurrent.toDouble(),
                     min: 1,
@@ -272,18 +303,18 @@ class CallingSchedulerScreen extends ConsumerWidget {
             ),
             ElevatedButton(
               onPressed: () {
-                ref
-                    .read(campaignsProvider.notifier)
-                    .updateSchedule(
-                      id: c.id,
-                      scheduleDate: date,
-                      startTime: start,
-                      endTime: end,
-                      maxConcurrentCalls: concurrent,
-                      maxAttempts: attempts,
-                      retryIntervalMinutes: retryMin,
-                      allowedDays: days.toList(),
-                    );
+                context.read<CampaignsCubit>().updateSchedule(
+                  id: c.id,
+                  startDate: startDate,
+                  endDate: endDate,
+                  windowStartTime: start,
+                  windowEndTime: end,
+                  maxConcurrentCalls: concurrent,
+                  callsPerSecond: cps,
+                  maxAttempts: attempts,
+                  retryIntervalMinutes: retryMin,
+                  allowedDays: days.toList(),
+                );
                 Navigator.of(ctx).pop();
                 showAppSnackBar(context, 'Updated schedule for ${c.name}');
               },

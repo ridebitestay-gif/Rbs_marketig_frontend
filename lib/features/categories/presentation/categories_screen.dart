@@ -1,27 +1,27 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../cubit/categories_cubit.dart';
 
-class CategoriesScreen extends ConsumerStatefulWidget {
+class CategoriesScreen extends StatefulWidget {
   const CategoriesScreen({super.key});
 
   @override
-  ConsumerState<CategoriesScreen> createState() => _CategoriesScreenState();
+  State<CategoriesScreen> createState() => _CategoriesScreenState();
 }
 
-class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
+class _CategoriesScreenState extends State<CategoriesScreen> {
   String _search = '';
 
   @override
   Widget build(BuildContext context) {
-    final categories = ref.watch(categoriesProvider);
-    final filtered = categories
+    final catState = context.watch<CategoriesCubit>().state;
+    final filtered = catState.items
         .where(
           (c) =>
               c.name.toLowerCase().contains(_search.toLowerCase()) ||
@@ -41,8 +41,13 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
         PageHeader(
           title: 'Category Management',
           subtitle:
-              'Organize partner outreach segments such as Hospitals, Hotels, Restaurants, and Drivers.',
+              'Organize partner outreach segments (GET/POST/PUT/DELETE /categories).',
           actions: [
+            OutlinedButton.icon(
+              onPressed: () => context.read<CategoriesCubit>().loadCategories(),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Sync API'),
+            ),
             ElevatedButton.icon(
               onPressed: () => _openCategoryDialog(context),
               icon: const Icon(Icons.add_rounded, size: 18),
@@ -61,7 +66,9 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        if (filtered.isEmpty)
+        if (catState.isLoading)
+          const LoadingStateWidget(message: 'Loading categories from API...')
+        else if (filtered.isEmpty)
           EmptyStateWidget(
             icon: Icons.category_outlined,
             title: 'No matching categories',
@@ -114,7 +121,7 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
                                         ),
                                       ),
                                       Text(
-                                        '${cat.contactCount} contacts mapped',
+                                        '${cat.contactCount} contacts • slug: ${cat.slug}',
                                         style: const TextStyle(
                                           fontSize: 12,
                                           color: AppColors.textMuted,
@@ -162,14 +169,16 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
                                   children: [
                                     Switch(
                                       value: cat.isActive,
-                                      onChanged: (_) {
-                                        ref
-                                            .read(categoriesProvider.notifier)
+                                      onChanged: (_) async {
+                                        await context
+                                            .read<CategoriesCubit>()
                                             .toggleActive(cat.id);
-                                        showAppSnackBar(
-                                          context,
-                                          '${cat.name} status updated',
-                                        );
+                                        if (context.mounted) {
+                                          showAppSnackBar(
+                                            context,
+                                            '${cat.name} status updated',
+                                          );
+                                        }
                                       },
                                     ),
                                     const Text(
@@ -201,18 +210,20 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
                                           context,
                                           title: 'Delete Category',
                                           message:
-                                              'Are you sure you want to delete "${cat.name}" from demo data?',
+                                              'Are you sure you want to delete "${cat.name}"?',
                                           confirmLabel: 'Delete',
                                           isDanger: true,
                                         );
                                         if (ok && context.mounted) {
-                                          ref
-                                              .read(categoriesProvider.notifier)
+                                          await context
+                                              .read<CategoriesCubit>()
                                               .deleteCategory(cat.id);
-                                          showAppSnackBar(
-                                            context,
-                                            'Category "${cat.name}" deleted',
-                                          );
+                                          if (context.mounted) {
+                                            showAppSnackBar(
+                                              context,
+                                              'Category "${cat.name}" deleted',
+                                            );
+                                          }
                                         }
                                       },
                                       icon: const Icon(
@@ -297,6 +308,7 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       initialValue: iconName,
                       decoration: const InputDecoration(labelText: 'Icon'),
                       items: const [
@@ -339,49 +351,47 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
                 final subs = subsCtrl.text
                     .split(',')
                     .map((s) => s.trim())
                     .where((s) => s.isNotEmpty)
                     .toList();
+                final name = nameCtrl.text.trim();
+                final slug = name.toLowerCase().replaceAll(RegExp(r'\s+'), '-');
                 if (existing == null) {
-                  ref
-                      .read(categoriesProvider.notifier)
-                      .addCategory(
-                        CategoryModel(
-                          id: 'cat_${DateTime.now().millisecondsSinceEpoch}',
-                          name: nameCtrl.text.trim(),
-                          description: descCtrl.text.trim(),
-                          subCategories: subs,
-                          contactCount: 0,
-                          isActive: isActive,
-                          iconName: iconName,
-                        ),
-                      );
-                  showAppSnackBar(
-                    context,
-                    'Category "${nameCtrl.text.trim()}" created',
+                  await context.read<CategoriesCubit>().addCategory(
+                    CategoryModel(
+                      id: 'cat_${DateTime.now().millisecondsSinceEpoch}',
+                      name: name,
+                      slug: slug,
+                      description: descCtrl.text.trim(),
+                      subCategories: subs,
+                      contactCount: 0,
+                      isActive: isActive,
+                      iconName: iconName,
+                    ),
                   );
+                  if (context.mounted) {
+                    showAppSnackBar(context, 'Category "$name" created');
+                  }
                 } else {
-                  ref
-                      .read(categoriesProvider.notifier)
-                      .updateCategory(
-                        existing.copyWith(
-                          name: nameCtrl.text.trim(),
-                          description: descCtrl.text.trim(),
-                          subCategories: subs,
-                          isActive: isActive,
-                          iconName: iconName,
-                        ),
-                      );
-                  showAppSnackBar(
-                    context,
-                    'Category "${nameCtrl.text.trim()}" updated',
+                  await context.read<CategoriesCubit>().updateCategory(
+                    existing.copyWith(
+                      name: name,
+                      slug: slug,
+                      description: descCtrl.text.trim(),
+                      subCategories: subs,
+                      isActive: isActive,
+                      iconName: iconName,
+                    ),
                   );
+                  if (context.mounted) {
+                    showAppSnackBar(context, 'Category "$name" updated');
+                  }
                 }
-                Navigator.of(ctx).pop();
+                if (ctx.mounted) Navigator.of(ctx).pop();
               },
               child: Text(existing == null ? 'Create' : 'Save Changes'),
             ),

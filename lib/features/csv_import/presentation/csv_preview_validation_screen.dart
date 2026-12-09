@@ -1,30 +1,32 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../audit_logs/cubit/audit_logs_cubit.dart';
+import '../../auth/cubit/auth_cubit.dart';
+import '../cubit/csv_import_cubit.dart';
 
-class CsvPreviewValidationScreen extends ConsumerStatefulWidget {
+class CsvPreviewValidationScreen extends StatefulWidget {
   const CsvPreviewValidationScreen({super.key});
 
   @override
-  ConsumerState<CsvPreviewValidationScreen> createState() =>
+  State<CsvPreviewValidationScreen> createState() =>
       _CsvPreviewValidationScreenState();
 }
 
 class _CsvPreviewValidationScreenState
-    extends ConsumerState<CsvPreviewValidationScreen> {
+    extends State<CsvPreviewValidationScreen> {
   String _filter = 'ALL';
 
   @override
   Widget build(BuildContext context) {
-    final session = ref.watch(csvImportProvider);
+    final session = context.watch<CsvImportCubit>().state.session;
 
     if (session == null) {
       return EmptyStateWidget(
@@ -32,7 +34,7 @@ class _CsvPreviewValidationScreenState
         title: 'No CSV file loaded',
         message: 'Start by selecting a CSV file in the CSV Upload Wizard.',
         actionLabel: 'Open CSV Wizard',
-        onAction: () => context.go('/csv-import'),
+        onAction: () => context.push('/csv-import'),
       );
     }
 
@@ -44,12 +46,8 @@ class _CsvPreviewValidationScreenState
       };
     }).toList();
 
-    final cols = Responsive.gridColumns(
-      context,
-      mobile: 2,
-      tablet: 3,
-      desktop: 5,
-    );
+    final cols =
+        Responsive.gridColumns(context, mobile: 2, tablet: 3, desktop: 5);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -57,10 +55,10 @@ class _CsvPreviewValidationScreenState
         PageHeader(
           title: 'CSV Preview & Validation',
           subtitle:
-              '${session.fileName} • Category: ${session.categoryName} • Review scrubbing results before approval.',
+              '${session.fileName} • Category: ${session.categoryName} • POST /contacts/import/:id/approve',
           actions: [
             OutlinedButton.icon(
-              onPressed: () => context.go('/csv-import'),
+              onPressed: () => context.pop(),
               icon: const Icon(Icons.arrow_back, size: 17),
               label: const Text('Back to Mapping'),
             ),
@@ -72,13 +70,24 @@ class _CsvPreviewValidationScreenState
                         context,
                         title: 'Approve & Import Valid Contacts',
                         message:
-                            'Import ${session.validCount} verified contacts into ${session.categoryName}? Duplicates, invalid numbers, DND blocks, and unconsented rows will be excluded.',
+                            'Import ${session.validCount} verified contacts into ${session.categoryName}?',
                         confirmLabel: 'Approve & Import',
                       );
                       if (ok && context.mounted) {
-                        final count = ref
-                            .read(csvImportProvider.notifier)
+                        final count = await context
+                            .read<CsvImportCubit>()
                             .approveAndImportValidRows();
+                        if (!context.mounted) return;
+                        final auth = context.read<AuthCubit>().state;
+                        context.read<AuditLogsCubit>().logLocal(
+                          actorName: auth.userName,
+                          actorRole: auth.role.apiValue,
+                          module: 'contacts_import',
+                          action:
+                              'POST /contacts/import/${session.importId}/approve',
+                          details:
+                              'Approved & imported $count verified contacts',
+                        );
                         showAppSnackBar(
                           context,
                           'Approved and imported $count verified contacts!',
@@ -94,28 +103,14 @@ class _CsvPreviewValidationScreenState
             ),
           ],
         ),
-
-        // Validation Summary Cards
         LayoutBuilder(
           builder: (context, constraints) {
             const spacing = 12.0;
             final w = (constraints.maxWidth - spacing * (cols - 1)) / cols;
             final stats = [
-              _MiniStat(
-                'Valid & Eligible',
-                session.validCount,
-                AppColors.success,
-              ),
-              _MiniStat(
-                'Duplicates',
-                session.duplicateCount,
-                AppColors.warning,
-              ),
-              _MiniStat(
-                'Invalid Phone',
-                session.invalidCount,
-                AppColors.danger,
-              ),
+              _MiniStat('Valid & Eligible', session.validCount, AppColors.success),
+              _MiniStat('Duplicates', session.duplicateCount, AppColors.warning),
+              _MiniStat('Invalid Phone', session.invalidCount, AppColors.danger),
               _MiniStat('DND / Opt-out', session.dndCount, AppColors.danger),
               _MiniStat(
                 'No Consent',
@@ -161,7 +156,6 @@ class _CsvPreviewValidationScreenState
           },
         ),
         const SizedBox(height: 14),
-
         SaasCard(
           padding: const EdgeInsets.all(12),
           child: Wrap(
@@ -189,13 +183,12 @@ class _CsvPreviewValidationScreenState
           ),
         ),
         const SizedBox(height: 14),
-
         ResponsivePaginatedCollection<CsvPreviewRow>(
           items: rows,
           rowsPerPage: 8,
           columns: const [
             DataColumn(label: Text('#')),
-            DataColumn(label: Text('Business & Person')),
+            DataColumn(label: Text('Organization & Person')),
             DataColumn(label: Text('Mobile')),
             DataColumn(label: Text('Consent Proof')),
             DataColumn(label: Text('Validation Result')),
@@ -209,7 +202,7 @@ class _CsvPreviewValidationScreenState
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      r.businessName,
+                      r.organizationName,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     Text(
@@ -222,7 +215,7 @@ class _CsvPreviewValidationScreenState
                   ],
                 ),
               ),
-              DataCell(Text(r.mobile)),
+              DataCell(Text(r.mobileNumber)),
               DataCell(Text(r.consentProof)),
               DataCell(_stateBadge(r)),
             ],
@@ -238,14 +231,14 @@ class _CsvPreviewValidationScreenState
                   runSpacing: 6,
                   children: [
                     Text(
-                      'Row #${r.rowNumber} • ${r.businessName}',
+                      'Row #${r.rowNumber} • ${r.organizationName}',
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     _stateBadge(r),
                   ],
                 ),
                 const SizedBox(height: 6),
-                Text('${r.contactPerson} • ${r.mobile} • ${r.city}'),
+                Text('${r.contactPerson} • ${r.mobileNumber} • ${r.city}'),
                 const SizedBox(height: 4),
                 Text(
                   r.reason,
@@ -268,7 +261,8 @@ class _CsvPreviewValidationScreenState
       CsvRowValidationState.duplicate => (AppColors.warning, 'DUPLICATE'),
       CsvRowValidationState.invalidPhone => (AppColors.danger, 'INVALID PHONE'),
       CsvRowValidationState.dndBlocked => (AppColors.danger, 'DND BLOCKED'),
-      CsvRowValidationState.missingConsent => (AppColors.purple, 'NO CONSENT'),
+      CsvRowValidationState.missingConsent =>
+        (AppColors.purple, 'NO CONSENT'),
     };
     return Tooltip(
       message: r.reason,

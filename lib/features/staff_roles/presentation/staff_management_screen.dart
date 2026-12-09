@@ -1,20 +1,20 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../cubit/staff_roles_cubit.dart';
 
-class StaffManagementScreen extends ConsumerWidget {
+class StaffManagementScreen extends StatelessWidget {
   const StaffManagementScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final staff = ref.watch(staffProvider);
+  Widget build(BuildContext context) {
+    final staff = context.watch<StaffRolesCubit>().state.staff;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -22,15 +22,20 @@ class StaffManagementScreen extends ConsumerWidget {
         PageHeader(
           title: 'Staff Management',
           subtitle:
-              'Manage RideBiteStay internal team accounts, 2FA security, and assigned RBAC roles.',
+              'Manage RideBiteStay admins (GET / POST /admins) and assigned RBAC roles.',
           actions: [
             OutlinedButton.icon(
-              onPressed: () => context.go('/roles'),
+              onPressed: () => context.read<StaffRolesCubit>().loadAll(),
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Sync API'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => context.push('/roles'),
               icon: const Icon(Icons.security_rounded, size: 18),
               label: const Text('Role & Permissions'),
             ),
             ElevatedButton.icon(
-              onPressed: () => _openStaffDialog(context, ref),
+              onPressed: () => _openStaffDialog(context),
               icon: const Icon(Icons.person_add_outlined, size: 18),
               label: const Text('Add Staff Member'),
             ),
@@ -40,7 +45,7 @@ class StaffManagementScreen extends ConsumerWidget {
           items: staff,
           columns: const [
             DataColumn(label: Text('Team Member')),
-            DataColumn(label: Text('Phone')),
+            DataColumn(label: Text('Mobile')),
             DataColumn(label: Text('Role')),
             DataColumn(label: Text('2FA')),
             DataColumn(label: Text('Status')),
@@ -54,7 +59,7 @@ class StaffManagementScreen extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      m.name,
+                      m.fullName,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     Text(
@@ -67,12 +72,9 @@ class StaffManagementScreen extends ConsumerWidget {
                   ],
                 ),
               ),
-              DataCell(Text(m.phone)),
+              DataCell(Text(m.mobile)),
               DataCell(
-                StatusBadge(
-                  label: m.role.name.toUpperCase(),
-                  color: AppColors.indigo,
-                ),
+                StatusBadge(label: m.role.apiValue, color: AppColors.indigo),
               ),
               DataCell(
                 StatusBadge(
@@ -86,10 +88,10 @@ class StaffManagementScreen extends ConsumerWidget {
                 Switch(
                   value: m.isActive,
                   onChanged: (_) {
-                    ref.read(staffProvider.notifier).toggleActive(m.id);
+                    context.read<StaffRolesCubit>().toggleActive(m.id);
                     showAppSnackBar(
                       context,
-                      'Updated active status for ${m.name}',
+                      'Updated active status for ${m.fullName}',
                     );
                   },
                 ),
@@ -98,7 +100,7 @@ class StaffManagementScreen extends ConsumerWidget {
                 IconButton(
                   tooltip: 'Edit Staff',
                   icon: const Icon(Icons.edit_outlined, size: 19),
-                  onPressed: () => _openStaffDialog(context, ref, existing: m),
+                  onPressed: () => _openStaffDialog(context, existing: m),
                 ),
               ),
             ],
@@ -113,17 +115,17 @@ class StaffManagementScreen extends ConsumerWidget {
                   spacing: 8,
                   children: [
                     Text(
-                      m.name,
+                      m.fullName,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     StatusBadge(
-                      label: m.role.name.toUpperCase(),
+                      label: m.role.apiValue,
                       color: AppColors.indigo,
                     ),
                   ],
                 ),
                 const SizedBox(height: 4),
-                Text('${m.email} • ${m.phone}'),
+                Text('${m.email} • ${m.mobile}'),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -136,8 +138,7 @@ class StaffManagementScreen extends ConsumerWidget {
                           : AppColors.warning,
                     ),
                     OutlinedButton.icon(
-                      onPressed: () =>
-                          _openStaffDialog(context, ref, existing: m),
+                      onPressed: () => _openStaffDialog(context, existing: m),
                       icon: const Icon(Icons.edit_outlined, size: 16),
                       label: const Text('Edit'),
                     ),
@@ -152,14 +153,14 @@ class StaffManagementScreen extends ConsumerWidget {
   }
 
   Future<void> _openStaffDialog(
-    BuildContext context,
-    WidgetRef ref, {
+    BuildContext context, {
     StaffMemberModel? existing,
   }) async {
     final formKey = GlobalKey<FormState>();
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final nameCtrl = TextEditingController(text: existing?.fullName ?? '');
     final emailCtrl = TextEditingController(text: existing?.email ?? '');
-    final phoneCtrl = TextEditingController(text: existing?.phone ?? '+91');
+    final phoneCtrl = TextEditingController(text: existing?.mobile ?? '+91');
+    final passCtrl = TextEditingController(text: 'RbsStaff@2026');
     var role = existing?.role ?? StaffRole.operator;
     var twoFa = existing?.twoFactorEnabled ?? true;
 
@@ -179,7 +180,7 @@ class StaffManagementScreen extends ConsumerWidget {
                     TextFormField(
                       controller: nameCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Full Name *',
+                        labelText: 'full_name *',
                       ),
                       validator: (v) =>
                           (v == null || v.trim().isEmpty) ? 'Required' : null,
@@ -187,7 +188,7 @@ class StaffManagementScreen extends ConsumerWidget {
                     const SizedBox(height: 10),
                     TextFormField(
                       controller: emailCtrl,
-                      decoration: const InputDecoration(labelText: 'Email *'),
+                      decoration: const InputDecoration(labelText: 'email *'),
                       validator: (v) => (v == null || !v.contains('@'))
                           ? 'Enter valid email'
                           : null,
@@ -195,17 +196,28 @@ class StaffManagementScreen extends ConsumerWidget {
                     const SizedBox(height: 10),
                     TextFormField(
                       controller: phoneCtrl,
-                      decoration: const InputDecoration(labelText: 'Phone *'),
+                      decoration: const InputDecoration(labelText: 'mobile'),
                     ),
+                    if (existing == null) ...[
+                      const SizedBox(height: 10),
+                      TextFormField(
+                        controller: passCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: 'password *',
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     DropdownButtonFormField<StaffRole>(
+                      isExpanded: true,
                       initialValue: role,
                       decoration: const InputDecoration(labelText: 'Role'),
                       items: [
                         for (final r in StaffRole.values)
                           DropdownMenuItem(
                             value: r,
-                            child: Text(r.name.toUpperCase()),
+                            child: Text('${r.displayName} (${r.apiValue})'),
                           ),
                       ],
                       onChanged: (v) {
@@ -229,39 +241,45 @@ class StaffManagementScreen extends ConsumerWidget {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
+                final roleId = switch (role) {
+                  StaffRole.superAdmin => 1,
+                  StaffRole.campaignManager => 2,
+                  StaffRole.operator => 3,
+                };
                 if (existing == null) {
-                  ref
-                      .read(staffProvider.notifier)
-                      .addStaff(
-                        StaffMemberModel(
-                          id: 'stf_${DateTime.now().millisecondsSinceEpoch}',
-                          name: nameCtrl.text.trim(),
-                          email: emailCtrl.text.trim(),
-                          phone: phoneCtrl.text.trim(),
-                          role: role,
-                          isActive: true,
-                          twoFactorEnabled: twoFa,
-                          lastLogin: 'Never (Invited)',
-                        ),
-                      );
-                  showAppSnackBar(context, 'Staff member added');
+                  await context.read<StaffRolesCubit>().addStaff(
+                    member: StaffMemberModel(
+                      id: 'stf_${DateTime.now().millisecondsSinceEpoch}',
+                      fullName: nameCtrl.text.trim(),
+                      email: emailCtrl.text.trim(),
+                      mobile: phoneCtrl.text.trim(),
+                      role: role,
+                      roleId: roleId,
+                      isActive: true,
+                      twoFactorEnabled: twoFa,
+                      lastLogin: 'Never (Invited)',
+                    ),
+                    password: passCtrl.text,
+                  );
+                  if (context.mounted) {
+                    showAppSnackBar(context, 'Staff member added');
+                  }
                 } else {
-                  ref
-                      .read(staffProvider.notifier)
-                      .updateStaff(
-                        existing.copyWith(
-                          name: nameCtrl.text.trim(),
-                          email: emailCtrl.text.trim(),
-                          phone: phoneCtrl.text.trim(),
-                          role: role,
-                          twoFactorEnabled: twoFa,
-                        ),
-                      );
+                  context.read<StaffRolesCubit>().updateStaff(
+                    existing.copyWith(
+                      fullName: nameCtrl.text.trim(),
+                      email: emailCtrl.text.trim(),
+                      mobile: phoneCtrl.text.trim(),
+                      role: role,
+                      roleId: roleId,
+                      twoFactorEnabled: twoFa,
+                    ),
+                  );
                   showAppSnackBar(context, 'Staff member updated');
                 }
-                Navigator.of(ctx).pop();
+                if (ctx.mounted) Navigator.of(ctx).pop();
               },
               child: Text(existing == null ? 'Add Staff' : 'Save'),
             ),

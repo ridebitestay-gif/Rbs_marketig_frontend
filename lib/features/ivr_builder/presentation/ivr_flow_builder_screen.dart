@@ -1,31 +1,32 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../sms_management/cubit/sms_cubit.dart';
+import '../../whatsapp_management/cubit/whatsapp_cubit.dart';
+import '../cubit/ivr_builder_cubit.dart';
 
-class IvrFlowBuilderScreen extends ConsumerStatefulWidget {
+class IvrFlowBuilderScreen extends StatefulWidget {
   const IvrFlowBuilderScreen({super.key});
 
   @override
-  ConsumerState<IvrFlowBuilderScreen> createState() =>
-      _IvrFlowBuilderScreenState();
+  State<IvrFlowBuilderScreen> createState() => _IvrFlowBuilderScreenState();
 }
 
-class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
-  String _selectedFlowId = 'ivr_hosp';
+class _IvrFlowBuilderScreenState extends State<IvrFlowBuilderScreen> {
+  String _selectedFlowId = '1';
   String? _simResult;
 
   @override
   Widget build(BuildContext context) {
-    final flows = ref.watch(ivrFlowsProvider);
+    final flows = context.watch<IvrBuilderCubit>().state.flows;
     final flow =
         flows.where((f) => f.id == _selectedFlowId).firstOrNull ?? flows.first;
-    final smsTemplates = ref.watch(smsTemplatesProvider);
-    final waTemplates = ref.watch(whatsappTemplatesProvider);
+    final smsTemplates = context.watch<SmsCubit>().state.templates;
+    final waTemplates = context.watch<WhatsappCubit>().state.templates;
     final isMobile = Responsive.isMobile(context);
 
     return Column(
@@ -34,8 +35,13 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
         PageHeader(
           title: 'IVR & Question Builder',
           subtitle:
-              'Design DTMF keypress branches (Press 1, Press 2, Press 9), automated follow-ups, and opt-out triggers.',
+              'Design DTMF keypress branches (GET / POST /ivr-flows) using backend action_type enums.',
           actions: [
+            OutlinedButton.icon(
+              onPressed: () => context.read<IvrBuilderCubit>().loadFlows(),
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Sync API'),
+            ),
             OutlinedButton.icon(
               onPressed: () => _openAddOptionDialog(
                 context,
@@ -53,8 +59,6 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
             ),
           ],
         ),
-
-        // Flow selector
         SaasCard(
           padding: const EdgeInsets.all(14),
           child: Wrap(
@@ -79,8 +83,6 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
           ),
         ),
         const SizedBox(height: 16),
-
-        // Visual Flow Canvas
         SaasCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -96,14 +98,12 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                   ),
                   StatusBadge(
                     label:
-                        'Timeout ${flow.timeoutSeconds}s • Max Retries ${flow.maxRetries}',
+                        'Timeout ${flow.timeoutSeconds}s • Max Digits ${flow.maxDigits}',
                     color: AppColors.info,
                   ),
                 ],
               ),
               const SizedBox(height: 16),
-
-              // Root Node: Outbound Call Answered
               Center(
                 child: Container(
                   constraints: const BoxConstraints(maxWidth: 560),
@@ -156,8 +156,6 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                 ),
               ),
               const SizedBox(height: 14),
-
-              // Branch Nodes (DTMF Options)
               LayoutBuilder(
                 builder: (context, constraints) {
                   final cols = isMobile
@@ -181,8 +179,8 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                               color: const Color(0xFFF8FAFC),
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
-                                color: _colorForResponse(
-                                  opt.responseType,
+                                color: _colorForAction(
+                                  opt.actionType,
                                 ).withValues(alpha: 0.45),
                                 width: 1.3,
                               ),
@@ -194,8 +192,8 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                                   children: [
                                     CircleAvatar(
                                       radius: 16,
-                                      backgroundColor: _colorForResponse(
-                                        opt.responseType,
+                                      backgroundColor: _colorForAction(
+                                        opt.actionType,
                                       ),
                                       child: Text(
                                         opt.digit,
@@ -237,8 +235,8 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                                         color: AppColors.danger,
                                       ),
                                       onPressed: () {
-                                        ref
-                                            .read(ivrFlowsProvider.notifier)
+                                        context
+                                            .read<IvrBuilderCubit>()
                                             .deleteOption(flow.id, opt.id);
                                         showAppSnackBar(
                                           context,
@@ -258,7 +256,7 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  opt.actionType,
+                                  'action_type: ${opt.actionType.apiValue}',
                                   style: const TextStyle(
                                     fontSize: 12,
                                     color: AppColors.textSecondary,
@@ -269,19 +267,19 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                                   spacing: 6,
                                   runSpacing: 6,
                                   children: [
-                                    if (opt.autoSmsTemplateId != null)
+                                    if (opt.triggerSmsTemplateId != null)
                                       const StatusBadge(
                                         label: 'Auto SMS',
                                         color: AppColors.primary,
                                       ),
-                                    if (opt.autoWhatsappTemplateId != null)
+                                    if (opt.triggerWhatsappTemplateId != null)
                                       const StatusBadge(
                                         label: 'Auto WhatsApp',
                                         color: AppColors.success,
                                       ),
-                                    if (opt.suppressContact)
+                                    if (opt.suppressOnSelect)
                                       const StatusBadge(
-                                        label: 'Do Not Call',
+                                        label: 'suppress_on_select',
                                         color: AppColors.danger,
                                       ),
                                   ],
@@ -298,8 +296,6 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
           ),
         ),
         const SizedBox(height: 16),
-
-        // Interactive IVR DTMF Simulator
         SaasCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -310,7 +306,7 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Test what backend actions & database states trigger when a customer presses a key.',
+                'Simulate DTMF response mapping before running campaign.',
                 style: TextStyle(fontSize: 12.5, color: AppColors.textMuted),
               ),
               const SizedBox(height: 12),
@@ -321,14 +317,14 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                   for (final opt in flow.options)
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: _colorForResponse(opt.responseType),
+                        backgroundColor: _colorForAction(opt.actionType),
                       ),
                       onPressed: () {
                         setState(() {
                           _simResult =
-                              'Simulated DTMF "${opt.digit}" → ${opt.label} (${opt.actionType})'
-                              '${opt.autoSmsTemplateId != null ? " + Queued Follow-up SMS" : ""}'
-                              '${opt.suppressContact ? " + Contact Suppressed in DND Table" : ""}';
+                              'Simulated DTMF "${opt.digit}" → ${opt.label} (${opt.actionType.apiValue})'
+                              '${opt.triggerSmsTemplateId != null ? " + Trigger SMS #${opt.triggerSmsTemplateId}" : ""}'
+                              '${opt.suppressOnSelect ? " + Added to Suppression List" : ""}';
                         });
                       },
                       child: Text('Simulate Press ${opt.digit}'),
@@ -360,18 +356,19 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
     );
   }
 
-  Color _colorForResponse(IvrResponseType t) {
+  Color _colorForAction(IvrActionType t) {
     switch (t) {
-      case IvrResponseType.interested:
+      case IvrActionType.interested:
         return AppColors.success;
-      case IvrResponseType.notInterested:
+      case IvrActionType.notInterested:
         return AppColors.warning;
-      case IvrResponseType.callback:
+      case IvrActionType.callback:
+      case IvrActionType.transfer:
         return AppColors.info;
-      case IvrResponseType.optOut:
+      case IvrActionType.optOut:
         return AppColors.danger;
-      case IvrResponseType.noInput:
-        return AppColors.textMuted;
+      case IvrActionType.custom:
+        return AppColors.purple;
     }
   }
 
@@ -384,7 +381,7 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Create New IVR Flow'),
+        title: const Text('Create New IVR Flow (POST /ivr-flows)'),
         content: SizedBox(
           width: Responsive.dialogWidth(ctx, maxWidth: 480),
           child: Form(
@@ -400,6 +397,7 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: category,
                   decoration: const InputDecoration(labelText: 'Category'),
                   items: const [
@@ -423,7 +421,7 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                   controller: scriptCtrl,
                   maxLines: 3,
                   decoration: const InputDecoration(
-                    labelText: 'IVR Voice Script *',
+                    labelText: 'IVR Voice Description / Script *',
                   ),
                   validator: (v) =>
                       (v == null || v.trim().isEmpty) ? 'Required' : null,
@@ -438,38 +436,37 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
             child: const Text('Cancel'),
           ),
           ElevatedButton(
-            onPressed: () {
+            onPressed: () async {
               if (!(formKey.currentState?.validate() ?? false)) return;
               final id = 'ivr_${DateTime.now().millisecondsSinceEpoch}';
-              ref
-                  .read(ivrFlowsProvider.notifier)
-                  .addFlow(
-                    IvrFlowModel(
-                      id: id,
-                      name: nameCtrl.text.trim(),
-                      categoryName: category,
-                      voiceAssetId: 'voc_01',
-                      voiceTitle: 'Default Marathi Prompt',
-                      promptScript: scriptCtrl.text.trim(),
-                      timeoutSeconds: 8,
-                      maxRetries: 2,
-                      options: const [
-                        IvrOptionModel(
-                          id: 'opt_def1',
-                          digit: '1',
-                          label: 'Interested',
-                          actionType: 'Create Lead',
-                          responseType: IvrResponseType.interested,
-                          autoSmsTemplateId: null,
-                          autoWhatsappTemplateId: null,
-                          suppressContact: false,
-                        ),
-                      ],
+              final created = await context.read<IvrBuilderCubit>().createFlow(
+                IvrFlowModel(
+                  id: id,
+                  name: nameCtrl.text.trim(),
+                  description: scriptCtrl.text.trim(),
+                  categoryName: category,
+                  voiceAssetId: '1',
+                  voiceTitle: 'Default Marathi Prompt',
+                  promptScript: scriptCtrl.text.trim(),
+                  maxDigits: 1,
+                  timeoutSeconds: 10,
+                  maxRetries: 2,
+                  options: const [
+                    IvrOptionModel(
+                      id: 'opt_def1',
+                      digit: '1',
+                      label: 'Interested',
+                      actionType: IvrActionType.interested,
+                      triggerSmsTemplateId: '1',
+                      triggerWhatsappTemplateId: null,
+                      suppressOnSelect: false,
                     ),
-                  );
-              setState(() => _selectedFlowId = id);
-              Navigator.of(ctx).pop();
-              showAppSnackBar(context, 'Created IVR Flow');
+                  ],
+                ),
+              );
+              setState(() => _selectedFlowId = created.id);
+              if (ctx.mounted) Navigator.of(ctx).pop();
+              if (context.mounted) showAppSnackBar(context, 'Created IVR Flow');
             },
             child: const Text('Create'),
           ),
@@ -488,13 +485,10 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
     final formKey = GlobalKey<FormState>();
     final digitCtrl = TextEditingController(text: existing?.digit ?? '3');
     final labelCtrl = TextEditingController(text: existing?.label ?? '');
-    final actionCtrl = TextEditingController(
-      text: existing?.actionType ?? 'Save Response & Notify Coordinator',
-    );
-    var respType = existing?.responseType ?? IvrResponseType.callback;
-    String? smsId = existing?.autoSmsTemplateId;
-    String? waId = existing?.autoWhatsappTemplateId;
-    var suppress = existing?.suppressContact ?? false;
+    var actionType = existing?.actionType ?? IvrActionType.callback;
+    String? smsId = existing?.triggerSmsTemplateId;
+    String? waId = existing?.triggerWhatsappTemplateId;
+    var suppress = existing?.suppressOnSelect ?? false;
 
     await showDialog<void>(
       context: context,
@@ -531,33 +525,28 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                           (v == null || v.trim().isEmpty) ? 'Required' : null,
                     ),
                     const SizedBox(height: 10),
-                    TextFormField(
-                      controller: actionCtrl,
+                    DropdownButtonFormField<IvrActionType>(
+                      isExpanded: true,
+                      initialValue: actionType,
                       decoration: const InputDecoration(
-                        labelText: 'Backend Action',
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<IvrResponseType>(
-                      initialValue: respType,
-                      decoration: const InputDecoration(
-                        labelText: 'Response Category',
+                        labelText: 'action_type Enum',
                       ),
                       items: [
-                        for (final r in IvrResponseType.values)
-                          DropdownMenuItem(value: r, child: Text(r.name)),
+                        for (final r in IvrActionType.values)
+                          DropdownMenuItem(value: r, child: Text(r.apiValue)),
                       ],
                       onChanged: (v) {
                         if (v != null) {
                           setDialogState(() {
-                            respType = v;
-                            if (v == IvrResponseType.optOut) suppress = true;
+                            actionType = v;
+                            if (v == IvrActionType.optOut) suppress = true;
                           });
                         }
                       },
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String?>(
+                      isExpanded: true,
                       initialValue: smsId,
                       decoration: const InputDecoration(
                         labelText: 'Trigger Auto SMS Template',
@@ -574,6 +563,7 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String?>(
+                      isExpanded: true,
                       initialValue: waId,
                       decoration: const InputDecoration(
                         labelText: 'Trigger Auto WhatsApp Template',
@@ -592,7 +582,7 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                       contentPadding: EdgeInsets.zero,
                       value: suppress,
                       onChanged: (v) => setDialogState(() => suppress = v),
-                      title: const Text('Add Contact to DND Suppression List'),
+                      title: const Text('suppress_on_select (DND Suppression)'),
                     ),
                   ],
                 ),
@@ -613,22 +603,19 @@ class _IvrFlowBuilderScreenState extends ConsumerState<IvrFlowBuilderScreen> {
                       'opt_${DateTime.now().millisecondsSinceEpoch}',
                   digit: digitCtrl.text.trim(),
                   label: labelCtrl.text.trim(),
-                  actionType: actionCtrl.text.trim(),
-                  responseType: respType,
-                  autoSmsTemplateId: smsId,
-                  autoWhatsappTemplateId: waId,
-                  suppressContact: suppress,
+                  actionType: actionType,
+                  triggerSmsTemplateId: smsId,
+                  triggerWhatsappTemplateId: waId,
+                  suppressOnSelect: suppress,
                 );
                 if (existing == null) {
-                  ref.read(ivrFlowsProvider.notifier).addOption(flow.id, model);
+                  context.read<IvrBuilderCubit>().addOption(flow.id, model);
                   showAppSnackBar(
                     context,
                     'Added Press ${model.digit} to IVR Flow',
                   );
                 } else {
-                  ref
-                      .read(ivrFlowsProvider.notifier)
-                      .updateOption(flow.id, model);
+                  context.read<IvrBuilderCubit>().updateOption(flow.id, model);
                   showAppSnackBar(context, 'Updated Press ${model.digit}');
                 }
                 Navigator.of(ctx).pop();

@@ -1,19 +1,19 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../cubit/staff_roles_cubit.dart';
 
-class RolePermissionsScreen extends ConsumerWidget {
+class RolePermissionsScreen extends StatelessWidget {
   const RolePermissionsScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final matrix = ref.watch(rolePermissionsProvider);
+  Widget build(BuildContext context) {
+    final matrix = context.watch<StaffRolesCubit>().state.permissions;
     final cols = Responsive.gridColumns(
       context,
       mobile: 1,
@@ -27,12 +27,12 @@ class RolePermissionsScreen extends ConsumerWidget {
         PageHeader(
           title: 'Role & Permissions Matrix (RBAC)',
           subtitle:
-              'Control granular permissions for Admin, Manager, and Operator including Call Recording access.',
+              'Control backend permission_key matrix for super_admin, campaign_manager, and operator (GET / POST /roles).',
           actions: [
             OutlinedButton.icon(
-              onPressed: () => context.go('/staff'),
+              onPressed: () => context.pop(),
               icon: const Icon(Icons.arrow_back, size: 17),
-              label: const Text('Back to Staff'),
+              label: const Text('Back'),
             ),
           ],
         ),
@@ -58,11 +58,13 @@ class RolePermissionsScreen extends ConsumerWidget {
                                 color: AppColors.primary,
                               ),
                               const SizedBox(width: 8),
-                              Text(
-                                role.name.toUpperCase(),
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w800,
+                              Expanded(
+                                child: Text(
+                                  '${role.displayName} (${role.apiValue})',
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
                               ),
                             ],
@@ -76,14 +78,16 @@ class RolePermissionsScreen extends ConsumerWidget {
                               contentPadding: EdgeInsets.zero,
                               dense: true,
                               value: entry.value,
-                              onChanged: (_) {
-                                ref
-                                    .read(rolePermissionsProvider.notifier)
+                              onChanged: (_) async {
+                                await context
+                                    .read<StaffRolesCubit>()
                                     .togglePermission(role, entry.key);
-                                showAppSnackBar(
-                                  context,
-                                  'Updated "${entry.key}" for ${role.name.toUpperCase()}',
-                                );
+                                if (context.mounted) {
+                                  showAppSnackBar(
+                                    context,
+                                    'Updated "${entry.key}" for ${role.apiValue}',
+                                  );
+                                }
                               },
                               title: Text(
                                 entry.key,

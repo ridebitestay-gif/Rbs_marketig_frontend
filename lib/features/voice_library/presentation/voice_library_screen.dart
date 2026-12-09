@@ -1,28 +1,32 @@
+import 'dart:typed_data';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../auth/cubit/auth_cubit.dart';
+import '../../categories/cubit/categories_cubit.dart';
+import '../cubit/voice_library_cubit.dart';
 
-class VoiceLibraryScreen extends ConsumerStatefulWidget {
+class VoiceLibraryScreen extends StatefulWidget {
   const VoiceLibraryScreen({super.key});
 
   @override
-  ConsumerState<VoiceLibraryScreen> createState() => _VoiceLibraryScreenState();
+  State<VoiceLibraryScreen> createState() => _VoiceLibraryScreenState();
 }
 
-class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
+class _VoiceLibraryScreenState extends State<VoiceLibraryScreen> {
   String _search = '';
 
   @override
   Widget build(BuildContext context) {
-    final voices = ref.watch(voiceLibraryProvider);
-    final categories = ref.watch(categoriesProvider);
+    final voices = context.watch<VoiceLibraryCubit>().state.items;
+    final categories = context.watch<CategoriesCubit>().state.items;
     final filtered = voices
         .where(
           (v) =>
@@ -45,8 +49,14 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
         PageHeader(
           title: 'Voice Library',
           subtitle:
-              'Manage Marathi & regional IVR recordings, script versions, and compliance approval.',
+              'Manage Marathi & regional IVR recordings (GET / POST /voice-assets multipart audio).',
           actions: [
+            OutlinedButton.icon(
+              onPressed: () =>
+                  context.read<VoiceLibraryCubit>().loadVoiceAssets(),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Sync API'),
+            ),
             ElevatedButton.icon(
               onPressed: () => _openUploadDialog(context, categories),
               icon: const Icon(Icons.audio_file_outlined, size: 18),
@@ -153,7 +163,7 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
                                 border: Border.all(color: AppColors.border),
                               ),
                               child: Text(
-                                v.transcript,
+                                v.transcript.isEmpty ? v.fileUrl : v.transcript,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
@@ -169,7 +179,7 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
                               children: [
                                 ElevatedButton.icon(
                                   onPressed: () =>
-                                      context.go('/voice-preview/${v.id}'),
+                                      context.push('/voice-preview/${v.id}'),
                                   icon: const Icon(
                                     Icons.play_circle_outline,
                                     size: 18,
@@ -178,8 +188,8 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
                                 ),
                                 OutlinedButton.icon(
                                   onPressed: () {
-                                    ref
-                                        .read(voiceLibraryProvider.notifier)
+                                    context
+                                        .read<VoiceLibraryCubit>()
                                         .toggleApproval(v.id);
                                     showAppSnackBar(
                                       context,
@@ -208,8 +218,8 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
                                       isDanger: true,
                                     );
                                     if (ok && context.mounted) {
-                                      ref
-                                          .read(voiceLibraryProvider.notifier)
+                                      context
+                                          .read<VoiceLibraryCubit>()
                                           .deleteVoiceAsset(v.id);
                                       showAppSnackBar(
                                         context,
@@ -249,13 +259,14 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
     var categoryName = categories.isNotEmpty
         ? categories.first.name
         : 'Hospitals';
-    var language = 'Marathi (mr-IN)';
+    var language = 'mr-IN';
+    Uint8List? pickedBytes;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Upload Voice Recording (Mock Storage)'),
+          title: const Text('Upload Voice Recording'),
           content: SizedBox(
             width: Responsive.dialogWidth(ctx, maxWidth: 500),
             child: SingleChildScrollView(
@@ -264,6 +275,26 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        try {
+                          final picked = await FilePicker.pickFile(
+                            type: FileType.custom,
+                            allowedExtensions: ['mp3', 'wav', 'm4a', 'ogg'],
+                          );
+                          if (picked != null) {
+                            final bytes = await picked.readAsBytes();
+                            setDialogState(() {
+                              fileCtrl.text = picked.name;
+                              pickedBytes = bytes;
+                            });
+                          }
+                        } catch (_) {}
+                      },
+                      icon: const Icon(Icons.folder_open_rounded, size: 18),
+                      label: const Text('Pick Audio (.mp3 / .wav / .m4a)'),
+                    ),
+                    const SizedBox(height: 10),
                     TextFormField(
                       controller: titleCtrl,
                       decoration: const InputDecoration(
@@ -277,7 +308,7 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
                     TextFormField(
                       controller: fileCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Audio File Name (.mp3 / .wav) *',
+                        labelText: 'Audio File Name *',
                       ),
                       validator: (v) =>
                           (v == null || v.trim().isEmpty) ? 'Required' : null,
@@ -287,6 +318,7 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
                       children: [
                         Expanded(
                           child: DropdownButtonFormField<String>(
+                            isExpanded: true,
                             initialValue: categoryName,
                             decoration: const InputDecoration(
                               labelText: 'Category',
@@ -318,19 +350,20 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       initialValue: language,
                       decoration: const InputDecoration(labelText: 'Language'),
                       items: const [
                         DropdownMenuItem(
-                          value: 'Marathi (mr-IN)',
+                          value: 'mr-IN',
                           child: Text('Marathi (mr-IN)'),
                         ),
                         DropdownMenuItem(
-                          value: 'Hindi (hi-IN)',
+                          value: 'hi-IN',
                           child: Text('Hindi (hi-IN)'),
                         ),
                         DropdownMenuItem(
-                          value: 'English (en-IN)',
+                          value: 'en-IN',
                           child: Text('English (en-IN)'),
                         ),
                       ],
@@ -359,30 +392,27 @@ class _VoiceLibraryScreenState extends ConsumerState<VoiceLibraryScreen> {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
-                ref
-                    .read(voiceLibraryProvider.notifier)
-                    .addVoiceAsset(
-                      VoiceAssetModel(
-                        id: 'voc_${DateTime.now().millisecondsSinceEpoch}',
-                        title: titleCtrl.text.trim(),
-                        fileName: fileCtrl.text.trim(),
-                        language: language,
-                        categoryName: categoryName,
-                        durationSeconds: 36,
-                        version: versionCtrl.text.trim(),
-                        uploadedBy: ref.read(authProvider).userName,
-                        uploadedAt: '2026-12-07',
-                        transcript: transcriptCtrl.text.trim(),
-                        isApproved: true,
-                      ),
-                    );
-                Navigator.of(ctx).pop();
-                showAppSnackBar(
-                  context,
-                  'Uploaded "${titleCtrl.text.trim()}" to Mock Voice Library',
+                final uploader = context.read<AuthCubit>().state.userName;
+                await context.read<VoiceLibraryCubit>().uploadVoiceAsset(
+                  bytes: pickedBytes,
+                  fileName: fileCtrl.text.trim(),
+                  title: titleCtrl.text.trim(),
+                  language: language,
+                  categoryName: categoryName,
+                  durationSeconds: 36,
+                  version: versionCtrl.text.trim(),
+                  uploadedBy: uploader,
+                  transcript: transcriptCtrl.text.trim(),
                 );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (context.mounted) {
+                  showAppSnackBar(
+                    context,
+                    'Uploaded "${titleCtrl.text.trim()}" to Voice Library',
+                  );
+                }
               },
               child: const Text('Save Recording'),
             ),

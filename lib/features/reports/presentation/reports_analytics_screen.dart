@@ -1,29 +1,29 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/custom_charts.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../campaigns/cubit/campaigns_cubit.dart';
+import '../../categories/cubit/categories_cubit.dart';
 
-class ReportsAnalyticsScreen extends ConsumerStatefulWidget {
+class ReportsAnalyticsScreen extends StatefulWidget {
   const ReportsAnalyticsScreen({super.key});
 
   @override
-  ConsumerState<ReportsAnalyticsScreen> createState() =>
-      _ReportsAnalyticsScreenState();
+  State<ReportsAnalyticsScreen> createState() => _ReportsAnalyticsScreenState();
 }
 
-class _ReportsAnalyticsScreenState
-    extends ConsumerState<ReportsAnalyticsScreen> {
+class _ReportsAnalyticsScreenState extends State<ReportsAnalyticsScreen> {
   String _period = 'Weekly';
   String _categoryFilter = 'ALL';
 
   @override
   Widget build(BuildContext context) {
-    final campaigns = ref.watch(campaignsProvider);
-    final categories = ref.watch(categoriesProvider);
+    final campaigns = context.watch<CampaignsCubit>().state.items;
+    final categories = context.watch<CategoriesCubit>().state.items;
 
     final filtered = campaigns.where((c) {
       return _categoryFilter == 'ALL' || c.categoryName == _categoryFilter;
@@ -51,7 +51,7 @@ class _ReportsAnalyticsScreenState
         PageHeader(
           title: 'Call Reports & Analytics',
           subtitle:
-              'Daily, Weekly, and Monthly campaign performance with demo CSV / Excel report export.',
+              'Daily, Weekly, and Monthly campaign performance with demo CSV export.',
           actions: [
             ElevatedButton.icon(
               onPressed: () => _showExportCsvDialog(context, filtered),
@@ -81,6 +81,7 @@ class _ReportsAnalyticsScreenState
               SizedBox(
                 width: Responsive.isMobile(context) ? double.infinity : 210,
                 child: DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: _categoryFilter,
                   decoration: const InputDecoration(labelText: 'Category'),
                   items: [
@@ -157,7 +158,10 @@ class _ReportsAnalyticsScreenState
     );
   }
 
-  void _showExportCsvDialog(BuildContext context, List<dynamic> campaigns) {
+  void _showExportCsvDialog(
+    BuildContext context,
+    List<CampaignModel> campaigns,
+  ) {
     final buffer = StringBuffer(
       'Campaign,Category,Eligible,Completed,Answered,Interested,EstimatedCostINR\n',
     );

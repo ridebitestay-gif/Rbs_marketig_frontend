@@ -1,22 +1,27 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/admin_shell.dart';
 import '../../../core/widgets/custom_charts.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../../utils/api_constants.dart';
+import '../../campaigns/cubit/campaigns_cubit.dart';
+import '../../contacts/cubit/contacts_cubit.dart';
+import '../../live_monitoring/cubit/calling_monitor_cubit.dart';
+import '../cubit/dashboard_cubit.dart';
 
-class DashboardScreen extends ConsumerWidget {
+class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final campaigns = ref.watch(campaignsProvider);
-    final contacts = ref.watch(contactsProvider);
-    final calls = ref.watch(callsProvider);
-    final categories = ref.watch(categoriesProvider);
+  Widget build(BuildContext context) {
+    final dashState = context.watch<DashboardCubit>().state;
+    final campaigns = context.watch<CampaignsCubit>().state.items;
+    final contacts = context.watch<ContactsCubit>().state.items;
+    final calls = context.watch<CallingMonitorCubit>().state.calls;
 
     final totalCalls = campaigns.fold<int>(0, (s, c) => s + c.completedCalls);
     final answeredCalls = campaigns.fold<int>(0, (s, c) => s + c.answeredCalls);
@@ -30,11 +35,17 @@ class DashboardScreen extends ConsumerWidget {
       (s, c) => s + c.estimatedCostInr,
     );
 
-    final cols = Responsive.gridColumns(
+    final kpiCols = Responsive.gridColumns(
       context,
       mobile: 1,
       tablet: 2,
       desktop: 4,
+    );
+    final moduleCols = Responsive.gridColumns(
+      context,
+      mobile: 2,
+      tablet: 3,
+      desktop: 6,
     );
     final isMobile = Responsive.isMobile(context);
 
@@ -44,36 +55,185 @@ class DashboardScreen extends ConsumerWidget {
         PageHeader(
           title: 'Dashboard Overview',
           subtitle:
-              'Real-time summary of RideBiteStay campaigns, IVR responses, and compliance readiness.',
+              'Tap any module box below to manage RideBiteStay campaigns, contacts, IVR, SMS, WhatsApp, and compliance.',
           actions: [
             OutlinedButton.icon(
-              onPressed: () => context.go('/csv-import'),
+              onPressed: () => context.push('/csv-import'),
               icon: const Icon(Icons.upload_file_rounded, size: 18),
               label: const Text('Import CSV'),
             ),
             ElevatedButton.icon(
-              onPressed: () => context.go('/campaigns/create'),
+              onPressed: () => context.push('/campaigns/create'),
               icon: const Icon(Icons.add_rounded, size: 18),
               label: const Text('New Campaign'),
             ),
           ],
         ),
 
-        // KPI Grid using LayoutBuilder so items NEVER overflow or overlap
+        // Backend Health & Endpoint Strip (GET /health)
+        SaasCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          color: dashState.health.isBackendReachable
+              ? AppColors.successLight
+              : const Color(0xFFF8FAFC),
+          borderColor: dashState.health.isBackendReachable
+              ? AppColors.success.withValues(alpha: 0.35)
+              : AppColors.border,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    dashState.health.isBackendReachable
+                        ? Icons.cloud_done_rounded
+                        : Icons.dns_outlined,
+                    size: 20,
+                    color: dashState.health.isBackendReachable
+                        ? AppColors.success
+                        : AppColors.textSecondary,
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      dashState.health.isBackendReachable
+                          ? 'Backend Online: ${dashState.health.service} (${dashState.health.environment}) • DB: ${dashState.health.database} • Mode: ${dashState.health.providerMode}'
+                          : 'API Endpoint: ${ApiConstants.baseUrl} • Status: Mock Sandbox Fallback (Start backend on port 5000 for live sync)',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              OutlinedButton.icon(
+                onPressed: dashState.isLoading
+                    ? null
+                    : () => context.read<DashboardCubit>().checkHealth(),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: Text(
+                  dashState.isLoading ? 'Checking...' : 'Check /health',
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+
+        // ALL SECTIONS AS CLICKABLE BOXES ON DASHBOARD (Replaces Drawer)
+        const Text(
+          'All Control Center Modules',
+          style: TextStyle(
+            fontSize: 16.5,
+            fontWeight: FontWeight.w800,
+            color: AppColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Quick-access boxes for every workflow section.',
+          style: TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+        ),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const spacing = 12.0;
+            final boxWidth =
+                (constraints.maxWidth - spacing * (moduleCols - 1)) /
+                moduleCols;
+            return Wrap(
+              spacing: spacing,
+              runSpacing: spacing,
+              children: [
+                for (final item in kModuleBoxes)
+                  SizedBox(
+                    width: boxWidth,
+                    child: InkWell(
+                      onTap: () => context.push(item.route),
+                      borderRadius: BorderRadius.circular(14),
+                      child: SaasCard(
+                        padding: EdgeInsets.all(isMobile ? 12 : 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(9),
+                                  decoration: BoxDecoration(
+                                    color: item.accentColor.withValues(
+                                      alpha: 0.12,
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Icon(
+                                    item.icon,
+                                    size: 20,
+                                    color: item.accentColor,
+                                  ),
+                                ),
+                                Icon(
+                                  Icons.arrow_forward_ios_rounded,
+                                  size: 13,
+                                  color: AppColors.textMuted,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              item.subtitle,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppColors.textMuted,
+                                height: 1.3,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 22),
+
+        // KPI Grid
         LayoutBuilder(
           builder: (context, constraints) {
             const spacing = 14.0;
             final cardWidth =
-                (constraints.maxWidth - spacing * (cols - 1)) / cols;
+                (constraints.maxWidth - spacing * (kpiCols - 1)) / kpiCols;
             final kpis = [
               KpiStatCard(
                 title: 'Total Calls',
                 value: '$totalCalls',
                 subtitle:
-                    '${contacts.length} active demo contacts • ₹${totalCost.toStringAsFixed(0)} est.',
+                    '${contacts.length} contacts • ₹${totalCost.toStringAsFixed(0)} est.',
                 icon: Icons.call_made_rounded,
                 accentColor: AppColors.primary,
-                trendLabel: 'Mock Queue',
+                trendLabel: dashState.health.providerMode.toUpperCase(),
               ),
               KpiStatCard(
                 title: 'Answered Calls',
@@ -111,7 +271,7 @@ class DashboardScreen extends ConsumerWidget {
         ),
         const SizedBox(height: 18),
 
-        // Charts Section (Responsive 2-col on Desktop, Stacked on Mobile)
+        // Charts Section
         LayoutBuilder(
           builder: (context, constraints) {
             final sideBySide = constraints.maxWidth >= 900;
@@ -131,7 +291,7 @@ class DashboardScreen extends ConsumerWidget {
                         ),
                       ),
                       TextButton(
-                        onPressed: () => context.go('/reports'),
+                        onPressed: () => context.push('/reports'),
                         child: const Text('View Reports'),
                       ),
                     ],
@@ -233,7 +393,7 @@ class DashboardScreen extends ConsumerWidget {
         ),
         const SizedBox(height: 18),
 
-        // Active Campaigns & Recent IVR Responses
+        // Active Campaigns & Recent Events
         LayoutBuilder(
           builder: (context, constraints) {
             final sideBySide = constraints.maxWidth >= 950;
@@ -253,7 +413,7 @@ class DashboardScreen extends ConsumerWidget {
                         ),
                       ),
                       TextButton(
-                        onPressed: () => context.go('/campaigns'),
+                        onPressed: () => context.push('/campaigns'),
                         child: const Text('All Campaigns'),
                       ),
                     ],
@@ -261,7 +421,7 @@ class DashboardScreen extends ConsumerWidget {
                   const SizedBox(height: 10),
                   for (final c in campaigns.take(4)) ...[
                     InkWell(
-                      onTap: () => context.go('/campaigns/${c.id}'),
+                      onTap: () => context.push('/campaigns/${c.id}'),
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
                         padding: const EdgeInsets.all(12),
@@ -288,7 +448,7 @@ class DashboardScreen extends ConsumerWidget {
                                   ),
                                 ),
                                 StatusBadge(
-                                  label: c.status.name.toUpperCase(),
+                                  label: c.status.apiValue.toUpperCase(),
                                   color: statusColor(c.status),
                                 ),
                               ],
@@ -338,7 +498,7 @@ class DashboardScreen extends ConsumerWidget {
                         ),
                       ),
                       TextButton(
-                        onPressed: () => context.go('/live-monitor'),
+                        onPressed: () => context.push('/live-monitor'),
                         child: const Text('Live Monitor'),
                       ),
                     ],
@@ -374,7 +534,7 @@ class DashboardScreen extends ConsumerWidget {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  call.businessName,
+                                  call.organizationName,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -383,7 +543,7 @@ class DashboardScreen extends ConsumerWidget {
                                   ),
                                 ),
                                 Text(
-                                  '${call.contactName} • ${call.mobile}',
+                                  '${call.contactName} • ${call.mobileNumber}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -396,10 +556,10 @@ class DashboardScreen extends ConsumerWidget {
                           ),
                           if (!isMobile) const SizedBox(width: 8),
                           StatusBadge(
-                            label: call.state.name.toUpperCase(),
-                            color: call.state == CallState.completed
+                            label: call.status.apiValue.toUpperCase(),
+                            color: call.status == CallAttemptStatus.completed
                                 ? AppColors.success
-                                : call.state == CallState.failed
+                                : call.status == CallAttemptStatus.failed
                                 ? AppColors.danger
                                 : AppColors.info,
                           ),
@@ -425,93 +585,7 @@ class DashboardScreen extends ConsumerWidget {
             );
           },
         ),
-        const SizedBox(height: 18),
-
-        // Quick Category Breakdown Strip
-        SaasCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Partner Categories Summary',
-                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  for (final cat in categories)
-                    InkWell(
-                      onTap: () => context.go('/categories'),
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        width: isMobile ? double.infinity : 230,
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.border),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(9),
-                              decoration: BoxDecoration(
-                                color: AppColors.primaryLight,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Icon(
-                                _iconForCategory(cat.iconName),
-                                color: AppColors.primary,
-                                size: 20,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    cat.name,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 14,
-                                    ),
-                                  ),
-                                  Text(
-                                    '${cat.contactCount} contacts',
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      color: AppColors.textMuted,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
       ],
     );
-  }
-
-  IconData _iconForCategory(String name) {
-    switch (name) {
-      case 'local_hospital':
-        return Icons.local_hospital_rounded;
-      case 'hotel':
-        return Icons.hotel_rounded;
-      case 'restaurant':
-        return Icons.restaurant_rounded;
-      default:
-        return Icons.directions_car_rounded;
-    }
   }
 }

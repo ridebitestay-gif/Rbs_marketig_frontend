@@ -1,18 +1,18 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../cubit/providers_cubit.dart';
 
-class ProviderConfigScreen extends ConsumerWidget {
+class ProviderConfigScreen extends StatelessWidget {
   const ProviderConfigScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final configs = ref.watch(providerConfigsProvider);
+  Widget build(BuildContext context) {
+    final configs = context.watch<ProvidersCubit>().state.items;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -20,7 +20,14 @@ class ProviderConfigScreen extends ConsumerWidget {
         PageHeader(
           title: 'Provider Configuration',
           subtitle:
-              'Configure Cloud Telephony, DLT SMS, and Official WhatsApp BSP adapters. All credentials remain backend env placeholders.',
+              'Configure Telephony, SMS, WhatsApp & Storage adapters (GET / POST /providers).',
+          actions: [
+            OutlinedButton.icon(
+              onPressed: () => context.read<ProvidersCubit>().loadProviders(),
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Sync API'),
+            ),
+          ],
         ),
         SaasCard(
           color: AppColors.warningLight,
@@ -31,7 +38,7 @@ class ProviderConfigScreen extends ConsumerWidget {
               SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Security Notice: Never enter or store live API secrets in frontend code. Use backend .env placeholders (TELEPHONY_API_KEY=, SMS_API_KEY=, WHATSAPP_API_KEY=).',
+                  'Security Notice: Never enter or store live API secrets in frontend code. Use backend .env placeholders.',
                   style: TextStyle(
                     fontSize: 12.5,
                     color: AppColors.textPrimary,
@@ -57,14 +64,14 @@ class ProviderConfigScreen extends ConsumerWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          p.channel,
+                          '${p.channel.apiValue.toUpperCase()} • ${p.displayName}',
                           style: const TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                         Text(
-                          p.providerName,
+                          'provider_name: ${p.providerName}',
                           style: const TextStyle(
                             fontSize: 13,
                             color: AppColors.textSecondary,
@@ -76,8 +83,10 @@ class ProviderConfigScreen extends ConsumerWidget {
                       spacing: 8,
                       children: [
                         StatusBadge(
-                          label: p.isMockMode ? 'MOCK ADAPTER' : 'LIVE READY',
-                          color: AppColors.warning,
+                          label: 'MODE: ${p.mode.apiValue.toUpperCase()}',
+                          color: p.isMockMode
+                              ? AppColors.warning
+                              : AppColors.success,
                         ),
                         StatusBadge(
                           label: p.isConfigured ? 'CONFIGURED' : 'KEYS PENDING',
@@ -111,7 +120,7 @@ class ProviderConfigScreen extends ConsumerWidget {
                   runSpacing: 8,
                   children: [
                     ElevatedButton.icon(
-                      onPressed: () => _openEditProviderDialog(context, ref, p),
+                      onPressed: () => _openEditProviderDialog(context, p),
                       icon: const Icon(Icons.tune_rounded, size: 17),
                       label: const Text('Edit Adapter Settings'),
                     ),
@@ -119,7 +128,7 @@ class ProviderConfigScreen extends ConsumerWidget {
                       onPressed: () {
                         showAppSnackBar(
                           context,
-                          'Mock Adapter Ping OK (${p.channel}) — No live network request sent.',
+                          'Mock Adapter Ping OK (${p.channel.apiValue}) — mode=${p.mode.apiValue}',
                         );
                       },
                       icon: const Icon(Icons.network_check_rounded, size: 17),
@@ -138,11 +147,11 @@ class ProviderConfigScreen extends ConsumerWidget {
 
   Future<void> _openEditProviderDialog(
     BuildContext context,
-    WidgetRef ref,
     ProviderConfigModel p,
   ) async {
     final callerCtrl = TextEditingController(text: p.callerIdOrHeader);
     final webhookCtrl = TextEditingController(text: p.webhookUrl);
+    var mode = p.mode;
     var concurrent = p.maxConcurrentCalls;
     var cps = p.callsPerSecond;
     var daily = p.dailyLimit;
@@ -151,7 +160,7 @@ class ProviderConfigScreen extends ConsumerWidget {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('Configure ${p.channel}'),
+          title: Text('Configure ${p.channel.apiValue}'),
           content: SizedBox(
             width: Responsive.dialogWidth(ctx, maxWidth: 480),
             child: SingleChildScrollView(
@@ -159,6 +168,19 @@ class ProviderConfigScreen extends ConsumerWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  DropdownButtonFormField<ProviderMode>(
+                    isExpanded: true,
+                    initialValue: mode,
+                    decoration: const InputDecoration(labelText: 'mode'),
+                    items: [
+                      for (final m in ProviderMode.values)
+                        DropdownMenuItem(value: m, child: Text(m.apiValue)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => mode = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
                   TextFormField(
                     controller: callerCtrl,
                     decoration: const InputDecoration(
@@ -206,23 +228,24 @@ class ProviderConfigScreen extends ConsumerWidget {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () {
-                ref
-                    .read(providerConfigsProvider.notifier)
-                    .updateConfig(
-                      p.copyWith(
-                        callerIdOrHeader: callerCtrl.text.trim(),
-                        webhookUrl: webhookCtrl.text.trim(),
-                        maxConcurrentCalls: concurrent,
-                        callsPerSecond: cps,
-                        dailyLimit: daily,
-                      ),
-                    );
-                Navigator.of(ctx).pop();
-                showAppSnackBar(
-                  context,
-                  'Updated ${p.channel} placeholder config',
+              onPressed: () async {
+                await context.read<ProvidersCubit>().saveProvider(
+                  p.copyWith(
+                    mode: mode,
+                    callerIdOrHeader: callerCtrl.text.trim(),
+                    webhookUrl: webhookCtrl.text.trim(),
+                    maxConcurrentCalls: concurrent,
+                    callsPerSecond: cps,
+                    dailyLimit: daily,
+                  ),
                 );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (context.mounted) {
+                  showAppSnackBar(
+                    context,
+                    'Saved ${p.channel.apiValue} adapter config',
+                  );
+                }
               },
               child: const Text('Save Config'),
             ),

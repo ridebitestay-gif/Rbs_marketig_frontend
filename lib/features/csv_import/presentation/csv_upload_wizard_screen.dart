@@ -1,23 +1,24 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../categories/cubit/categories_cubit.dart';
+import '../cubit/csv_import_cubit.dart';
 
-class CsvUploadWizardScreen extends ConsumerStatefulWidget {
+class CsvUploadWizardScreen extends StatefulWidget {
   const CsvUploadWizardScreen({super.key});
 
   @override
-  ConsumerState<CsvUploadWizardScreen> createState() =>
-      _CsvUploadWizardScreenState();
+  State<CsvUploadWizardScreen> createState() => _CsvUploadWizardScreenState();
 }
 
-class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
+class _CsvUploadWizardScreenState extends State<CsvUploadWizardScreen> {
   String _selectedSampleFile = 'hospital_contacts_pune_batch.csv';
-  String _selectedCategoryId = 'cat_hosp';
+  String _selectedCategoryId = '1';
 
   static const _sampleFiles = [
     'hospital_contacts_pune_batch.csv',
@@ -27,22 +28,62 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
   ];
 
   static const _targetFields = [
-    'business_name',
+    'organization_name',
     'contact_person',
     'mobile_number',
     'city',
     'contact_type',
     'source',
     'consent_status',
-    'consent_proof',
     'ignore_column',
   ];
 
+  Future<void> _pickRealCsv(BuildContext context, String catName) async {
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['csv'],
+      );
+      if (file != null && context.mounted) {
+        final bytes = await file.readAsBytes();
+        if (!context.mounted) return;
+        await context.read<CsvImportCubit>().uploadCsvMultipart(
+          bytes: bytes,
+          fileName: file.name,
+          categoryId: _selectedCategoryId,
+          categoryName: catName,
+        );
+        if (context.mounted) {
+          showAppSnackBar(
+            context,
+            'Uploaded "${file.name}" via POST /contacts/import',
+          );
+        }
+      }
+    } catch (_) {
+      if (context.mounted) {
+        showAppSnackBar(
+          context,
+          'File picker unavailable on this platform — use demo CSV below',
+          isError: true,
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final categories = ref.watch(categoriesProvider);
-    final session = ref.watch(csvImportProvider);
+    final categories = context.watch<CategoriesCubit>().state.items;
+    final csvState = context.watch<CsvImportCubit>().state;
+    final session = csvState.session;
     final isMobile = Responsive.isMobile(context);
+
+    final validCategoryId = categories.any((c) => c.id == _selectedCategoryId)
+        ? _selectedCategoryId
+        : (categories.isNotEmpty ? categories.first.id : '1');
+    final selectedCat = categories
+        .where((c) => c.id == validCategoryId)
+        .firstOrNull;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -50,16 +91,15 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
         PageHeader(
           title: 'CSV Upload Wizard',
           subtitle:
-              'Upload partner CSV lists, map columns, and run TRAI consent + DND validation before importing.',
+              'Upload CSV (POST /contacts/import), map backend headers, and run validation before approval.',
           actions: [
             OutlinedButton.icon(
-              onPressed: () => context.go('/csv-preview'),
+              onPressed: () => context.push('/csv-preview'),
               icon: const Icon(Icons.preview_outlined, size: 18),
               label: const Text('Go to Validation Preview'),
             ),
           ],
         ),
-        // Step 1: Select File & Category
         SaasCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -106,7 +146,7 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      'Selected File: $_selectedSampleFile',
+                      'Active CSV: ${session?.fileName ?? _selectedSampleFile}',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
@@ -115,7 +155,7 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Mock File Picker: Choose a realistic RideBiteStay CSV dataset or simulate upload.',
+                      'Expected headers: hospital_name / organization_name, contact_person, mobile_number, city, contact_type, source, consent_status',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 12,
@@ -126,6 +166,28 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                     Wrap(
                       spacing: 10,
                       runSpacing: 10,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: csvState.isUploading
+                              ? null
+                              : () => _pickRealCsv(
+                                  context,
+                                  selectedCat?.name ?? 'Hospitals',
+                                ),
+                          icon: const Icon(Icons.folder_open_rounded, size: 18),
+                          label: Text(
+                            csvState.isUploading
+                                ? 'Uploading...'
+                                : 'Browse .CSV File',
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       alignment: WrapAlignment.center,
                       children: [
                         for (final file in _sampleFiles)
@@ -150,7 +212,8 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                   SizedBox(
                     width: isMobile ? double.infinity : 280,
                     child: DropdownButtonFormField<String>(
-                      initialValue: _selectedCategoryId,
+                      isExpanded: true,
+                      initialValue: validCategoryId,
                       decoration: const InputDecoration(
                         labelText: 'Assign Category *',
                       ),
@@ -165,23 +228,18 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                   ),
                   ElevatedButton.icon(
                     onPressed: () {
-                      final cat = categories
-                          .where((c) => c.id == _selectedCategoryId)
-                          .firstOrNull;
-                      ref
-                          .read(csvImportProvider.notifier)
-                          .startNewSession(
-                            fileName: _selectedSampleFile,
-                            categoryId: _selectedCategoryId,
-                            categoryName: cat?.name ?? 'Hospitals',
-                          );
+                      context.read<CsvImportCubit>().startSampleSession(
+                        fileName: _selectedSampleFile,
+                        categoryId: validCategoryId,
+                        categoryName: selectedCat?.name ?? 'Hospitals',
+                      );
                       showAppSnackBar(
                         context,
                         'Loaded "$_selectedSampleFile" for column mapping',
                       );
                     },
                     icon: const Icon(Icons.upload_rounded, size: 18),
-                    label: const Text('Load CSV Columns'),
+                    label: const Text('Load Demo CSV Columns'),
                   ),
                 ],
               ),
@@ -189,8 +247,6 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
           ),
         ),
         const SizedBox(height: 16),
-
-        // Step 2: Column Mapping
         if (session != null)
           SaasCard(
             child: Column(
@@ -220,7 +276,7 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Map columns from ${session.fileName} to RideBiteStay Contact schema.',
+                  'Map columns from ${session.fileName} to backend Contact schema.',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 14),
@@ -239,15 +295,19 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                               ),
                               const SizedBox(height: 6),
                               DropdownButtonFormField<String>(
-                                initialValue: entry.value,
+                                isExpanded: true,
+                                initialValue:
+                                    _targetFields.contains(entry.value)
+                                    ? entry.value
+                                    : _targetFields.first,
                                 items: [
                                   for (final f in _targetFields)
                                     DropdownMenuItem(value: f, child: Text(f)),
                                 ],
                                 onChanged: (v) {
                                   if (v != null) {
-                                    ref
-                                        .read(csvImportProvider.notifier)
+                                    context
+                                        .read<CsvImportCubit>()
                                         .updateColumnMapping(entry.key, v);
                                   }
                                 },
@@ -286,7 +346,11 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                               Expanded(
                                 flex: 5,
                                 child: DropdownButtonFormField<String>(
-                                  initialValue: entry.value,
+                                  isExpanded: true,
+                                  initialValue:
+                                      _targetFields.contains(entry.value)
+                                      ? entry.value
+                                      : _targetFields.first,
                                   items: [
                                     for (final f in _targetFields)
                                       DropdownMenuItem(
@@ -296,8 +360,8 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                                   ],
                                   onChanged: (v) {
                                     if (v != null) {
-                                      ref
-                                          .read(csvImportProvider.notifier)
+                                      context
+                                          .read<CsvImportCubit>()
                                           .updateColumnMapping(entry.key, v);
                                     }
                                   },
@@ -306,38 +370,11 @@ class _CsvUploadWizardScreenState extends ConsumerState<CsvUploadWizardScreen> {
                             ],
                           ),
                   ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.warningLight,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Row(
-                    children: [
-                      Icon(
-                        Icons.policy_outlined,
-                        color: AppColors.warning,
-                        size: 20,
-                      ),
-                      SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Compliance Rule: Presence of a phone number in CSV does not equal promotional calling permission. Consent Proof & DND scrubbing are mandatory.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppColors.textPrimary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
                 const SizedBox(height: 16),
                 Align(
                   alignment: Alignment.centerRight,
                   child: ElevatedButton.icon(
-                    onPressed: () => context.go('/csv-preview'),
+                    onPressed: () => context.push('/csv-preview'),
                     icon: const Icon(Icons.fact_check_outlined, size: 18),
                     label: const Text('Validate & Preview Contacts'),
                   ),

@@ -1,25 +1,54 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../../utils/api_constants.dart';
+import '../../campaigns/cubit/campaigns_cubit.dart';
+import '../cubit/calling_monitor_cubit.dart';
 
-class LiveCallMonitorScreen extends ConsumerWidget {
+class LiveCallMonitorScreen extends StatefulWidget {
   const LiveCallMonitorScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final calls = ref.watch(callsProvider);
-    final campaigns = ref.watch(campaignsProvider);
+  State<LiveCallMonitorScreen> createState() => _LiveCallMonitorScreenState();
+}
 
-    final queued = calls.where((c) => c.state == CallState.queued).length;
-    final ringing = calls.where((c) => c.state == CallState.ringing).length;
-    final answered = calls.where((c) => c.state == CallState.answered).length;
-    final failed = calls.where((c) => c.state == CallState.failed).length;
+class _LiveCallMonitorScreenState extends State<LiveCallMonitorScreen> {
+  String _selectedCampaignId = '1';
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (!mounted) return;
+      context.read<CallingMonitorCubit>()
+        ..connectSocketAndJoin(campaignId: _selectedCampaignId)
+        ..loadCalls(campaignId: _selectedCampaignId);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final monitorState = context.watch<CallingMonitorCubit>().state;
+    final calls = monitorState.calls;
+    final campaigns = context.watch<CampaignsCubit>().state.items;
+
+    final queued = calls
+        .where((c) => c.status == CallAttemptStatus.queued)
+        .length;
+    final ringing = calls
+        .where((c) => c.status == CallAttemptStatus.ringing)
+        .length;
+    final answered = calls
+        .where((c) => c.status == CallAttemptStatus.answered)
+        .length;
+    final failed = calls
+        .where((c) => c.status == CallAttemptStatus.failed)
+        .length;
     final cols = Responsive.gridColumns(
       context,
       mobile: 2,
@@ -31,21 +60,21 @@ class LiveCallMonitorScreen extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         PageHeader(
-          title: 'Live Call Monitor',
+          title: 'Live Call Monitor (Socket.IO)',
           subtitle:
-              'Real-time visibility into BullMQ calling worker slots: Queued, Ringing, Answered, and Failed.',
+              'Real-time BullMQ call stream via Socket.IO (${ApiConstants.socketUrl} • join_campaign).',
           actions: [
             OutlinedButton.icon(
-              onPressed: () => context.go('/call-history'),
+              onPressed: () => context.push('/call-history'),
               icon: const Icon(Icons.history_rounded, size: 18),
               label: const Text('Call History'),
             ),
             ElevatedButton.icon(
               onPressed: () {
-                ref.read(callsProvider.notifier).simulateLiveTick();
+                context.read<CallingMonitorCubit>().simulateLiveTick();
                 showAppSnackBar(
                   context,
-                  'Simulated one Mock Worker queue progression tick',
+                  'Simulated live call_status_update / live_call_event tick',
                 );
               },
               icon: const Icon(Icons.bolt_rounded, size: 18),
@@ -53,6 +82,69 @@ class LiveCallMonitorScreen extends ConsumerWidget {
             ),
           ],
         ),
+
+        // Socket.IO Connection & Room Selector Strip
+        SaasCard(
+          padding: const EdgeInsets.all(14),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  StatusBadge(
+                    label: monitorState.socketConnected
+                        ? 'SOCKET.IO LIVE'
+                        : 'SOCKET STANDBY (MOCK)',
+                    color: monitorState.socketConnected
+                        ? AppColors.success
+                        : AppColors.warning,
+                    icon: Icons.sensors,
+                  ),
+                  Text(
+                    'Room: campaign_${monitorState.joinedCampaignId ?? _selectedCampaignId}',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(
+                width: Responsive.isMobile(context) ? double.infinity : 290,
+                child: DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue:
+                      campaigns.any((c) => c.id == _selectedCampaignId)
+                      ? _selectedCampaignId
+                      : (campaigns.isNotEmpty ? campaigns.first.id : '1'),
+                  decoration: const InputDecoration(
+                    labelText: 'Join Campaign Room',
+                  ),
+                  items: [
+                    for (final c in campaigns)
+                      DropdownMenuItem(value: c.id, child: Text(c.name)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() => _selectedCampaignId = v);
+                      context.read<CallingMonitorCubit>().connectSocketAndJoin(
+                        campaignId: v,
+                      );
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
         LayoutBuilder(
           builder: (context, constraints) {
             const spacing = 14.0;
@@ -97,6 +189,34 @@ class LiveCallMonitorScreen extends ConsumerWidget {
           },
         ),
         const SizedBox(height: 16),
+
+        if (monitorState.liveEvents.isNotEmpty) ...[
+          SaasCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Recent Socket.IO Events (call_status_update / live_call_event)',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                for (final ev in monitorState.liveEvents.take(4))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      '• attemptId=${ev.attemptId} | eventType=${ev.eventType} | dtmfDigit=${ev.dtmfDigit ?? "-"}',
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+
         SaasCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -145,21 +265,23 @@ class LiveCallMonitorScreen extends ConsumerWidget {
                         spacing: 8,
                         children: [
                           StatusBadge(
-                            label: c.status.name.toUpperCase(),
+                            label: c.status.apiValue.toUpperCase(),
                             color: statusColor(c.status),
                           ),
                           OutlinedButton.icon(
-                            onPressed: () {
-                              final next = c.status == CampaignStatus.running
-                                  ? CampaignStatus.paused
-                                  : CampaignStatus.running;
-                              ref
-                                  .read(campaignsProvider.notifier)
-                                  .updateStatus(c.id, next);
-                              showAppSnackBar(
-                                context,
-                                '${c.name} -> ${next.name}',
-                              );
+                            onPressed: () async {
+                              if (c.status == CampaignStatus.running) {
+                                await context
+                                    .read<CampaignsCubit>()
+                                    .pauseCampaign(c.id);
+                              } else {
+                                await context
+                                    .read<CampaignsCubit>()
+                                    .resumeCampaign(c.id);
+                              }
+                              if (context.mounted) {
+                                showAppSnackBar(context, '${c.name} updated');
+                              }
                             },
                             icon: Icon(
                               c.status == CampaignStatus.running
@@ -213,14 +335,14 @@ class LiveCallMonitorScreen extends ConsumerWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${call.businessName} • ${call.contactName}',
+                              '${call.organizationName} • ${call.contactName}',
                               style: const TextStyle(
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '${call.mobile} • ${call.campaignName}',
+                              '${call.mobileNumber} • ${call.campaignName}',
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: AppColors.textMuted,
@@ -247,8 +369,8 @@ class LiveCallMonitorScreen extends ConsumerWidget {
                             visualDensity: VisualDensity.compact,
                           ),
                           StatusBadge(
-                            label: call.state.name.toUpperCase(),
-                            color: _colorForState(call.state),
+                            label: call.status.apiValue.toUpperCase(),
+                            color: _colorForState(call.status),
                           ),
                         ],
                       ),
@@ -262,18 +384,20 @@ class LiveCallMonitorScreen extends ConsumerWidget {
     );
   }
 
-  Color _colorForState(CallState s) {
+  Color _colorForState(CallAttemptStatus s) {
     switch (s) {
-      case CallState.completed:
+      case CallAttemptStatus.completed:
         return AppColors.success;
-      case CallState.answered:
+      case CallAttemptStatus.answered:
         return AppColors.primary;
-      case CallState.ringing:
+      case CallAttemptStatus.ringing:
+      case CallAttemptStatus.initiated:
         return AppColors.info;
-      case CallState.queued:
+      case CallAttemptStatus.queued:
         return AppColors.purple;
-      case CallState.failed:
-      case CallState.noAnswer:
+      case CallAttemptStatus.failed:
+      case CallAttemptStatus.busy:
+      case CallAttemptStatus.noAnswer:
         return AppColors.danger;
     }
   }
