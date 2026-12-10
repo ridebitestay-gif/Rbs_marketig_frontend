@@ -5,17 +5,17 @@ class ApiConstants {
 
   static const String baseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://localhost:5000/api/v1',
+    defaultValue: 'https://api.ridebitestay.shop/api/v1',
   );
 
   static const String mediaBaseUrl = String.fromEnvironment(
     'MEDIA_BASE_URL',
-    defaultValue: 'http://localhost:5000/uploads',
+    defaultValue: 'https://api.ridebitestay.shop/uploads',
   );
 
   static const String socketUrl = String.fromEnvironment(
     'SOCKET_URL',
-    defaultValue: 'http://localhost:5000',
+    defaultValue: 'https://api.ridebitestay.shop',
   );
 
   static const String providerMode = String.fromEnvironment(

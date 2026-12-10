@@ -102,7 +102,7 @@ class DashboardScreen extends StatelessWidget {
                     child: Text(
                       dashState.health.isBackendReachable
                           ? 'Backend Online: ${dashState.health.service} (${dashState.health.environment}) • DB: ${dashState.health.database} • Mode: ${dashState.health.providerMode}'
-                          : 'API Endpoint: ${ApiConstants.baseUrl} • Status: Mock Sandbox Fallback (Start backend on port 5000 for live sync)',
+                          : 'API Endpoint: ${ApiConstants.baseUrl} • Status: Mock Sandbox Fallback (Backend unreachable or offline)',
                       style: const TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,

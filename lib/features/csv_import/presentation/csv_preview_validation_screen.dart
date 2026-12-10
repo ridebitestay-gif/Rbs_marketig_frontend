@@ -46,8 +46,12 @@ class _CsvPreviewValidationScreenState
       };
     }).toList();
 
-    final cols =
-        Responsive.gridColumns(context, mobile: 2, tablet: 3, desktop: 5);
+    final cols = Responsive.gridColumns(
+      context,
+      mobile: 2,
+      tablet: 3,
+      desktop: 5,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -108,9 +112,21 @@ class _CsvPreviewValidationScreenState
             const spacing = 12.0;
             final w = (constraints.maxWidth - spacing * (cols - 1)) / cols;
             final stats = [
-              _MiniStat('Valid & Eligible', session.validCount, AppColors.success),
-              _MiniStat('Duplicates', session.duplicateCount, AppColors.warning),
-              _MiniStat('Invalid Phone', session.invalidCount, AppColors.danger),
+              _MiniStat(
+                'Valid & Eligible',
+                session.validCount,
+                AppColors.success,
+              ),
+              _MiniStat(
+                'Duplicates',
+                session.duplicateCount,
+                AppColors.warning,
+              ),
+              _MiniStat(
+                'Invalid Phone',
+                session.invalidCount,
+                AppColors.danger,
+              ),
               _MiniStat('DND / Opt-out', session.dndCount, AppColors.danger),
               _MiniStat(
                 'No Consent',
@@ -261,8 +277,7 @@ class _CsvPreviewValidationScreenState
       CsvRowValidationState.duplicate => (AppColors.warning, 'DUPLICATE'),
       CsvRowValidationState.invalidPhone => (AppColors.danger, 'INVALID PHONE'),
       CsvRowValidationState.dndBlocked => (AppColors.danger, 'DND BLOCKED'),
-      CsvRowValidationState.missingConsent =>
-        (AppColors.purple, 'NO CONSENT'),
+      CsvRowValidationState.missingConsent => (AppColors.purple, 'NO CONSENT'),
     };
     return Tooltip(
       message: r.reason,

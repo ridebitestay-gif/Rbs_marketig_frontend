@@ -187,7 +187,7 @@ class _SystemSettingsScreenState extends State<SystemSettingsScreen> {
                   ),
                   title: const Text('Mock Fallback Enabled'),
                   subtitle: const Text(
-                    'Uses local mock data automatically if localhost:5000 backend is offline.',
+                    'Uses local mock data automatically if ${ApiConstants.baseUrl} is unreachable.',
                   ),
                 ),
                 const SizedBox(height: 14),
