@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
-import '../../../core/responsive/responsive.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/widgets/confirm_dialog.dart';
+import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
 import '../../live_monitoring/cubit/calling_monitor_cubit.dart';
@@ -20,9 +19,18 @@ class _ResponseManagementScreenState extends State<ResponseManagementScreen> {
   LeadStatus? _filter;
 
   @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (mounted) context.read<CallingMonitorCubit>().loadResponses();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final calls = context.watch<CallingMonitorCubit>().state.calls;
-    final filtered = calls.where((c) {
+    final monitorState = context.watch<CallingMonitorCubit>().state;
+    final responses = monitorState.responses;
+    final filtered = responses.where((c) {
       return _filter == null || c.leadStatus == _filter;
     }).toList();
 
@@ -39,7 +47,7 @@ class _ResponseManagementScreenState extends State<ResponseManagementScreen> {
                   .read<CallingMonitorCubit>()
                   .loadResponses(leadStatus: _filter?.apiValue),
               icon: const Icon(Icons.refresh_rounded, size: 17),
-              label: const Text('Sync API'),
+              label: const Text('Refresh'),
             ),
           ],
         ),
@@ -50,115 +58,101 @@ class _ResponseManagementScreenState extends State<ResponseManagementScreen> {
             runSpacing: 8,
             children: [
               ChoiceChip(
-                label: Text('All (${calls.length})'),
+                label: Text('All (${responses.length})'),
                 selected: _filter == null,
-                onSelected: (_) => setState(() => _filter = null),
+                onSelected: (_) {
+                  setState(() => _filter = null);
+                  context.read<CallingMonitorCubit>().loadResponses();
+                },
               ),
               for (final r in LeadStatus.values)
                 ChoiceChip(
                   label: Text(r.apiValue),
                   selected: _filter == r,
-                  onSelected: (_) => setState(() => _filter = r),
+                  onSelected: (_) {
+                    setState(() => _filter = r);
+                    context.read<CallingMonitorCubit>().loadResponses(
+                      leadStatus: r.apiValue,
+                    );
+                  },
                 ),
             ],
           ),
         ),
         const SizedBox(height: 16),
-        ResponsivePaginatedCollection<CallRecordModel>(
-          items: filtered,
-          rowsPerPage: 6,
-          columns: const [
-            DataColumn(label: Text('Partner & Contact')),
-            DataColumn(label: Text('IVR Lead Status')),
-            DataColumn(label: Text('Triggered Channels')),
-            DataColumn(label: Text('Action')),
-          ],
-          rowBuilder: (c) => DataRow(
-            cells: [
-              DataCell(
-                Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      c.organizationName,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    Text(
-                      '${c.contactName} • ${c.mobileNumber}',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: AppColors.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              DataCell(_responseBadge(c.leadStatus, c.dtmfInput)),
-              DataCell(
-                Wrap(
-                  spacing: 6,
-                  children: [
-                    if (c.smsTriggered)
-                      const StatusBadge(label: 'SMS', color: AppColors.primary),
-                    if (c.whatsappTriggered)
-                      const StatusBadge(
-                        label: 'WhatsApp',
-                        color: AppColors.success,
-                      ),
-                    if (!c.smsTriggered && !c.whatsappTriggered)
-                      const Text(
-                        '-',
-                        style: TextStyle(color: AppColors.textMuted),
-                      ),
-                  ],
-                ),
-              ),
-              DataCell(
-                OutlinedButton.icon(
-                  onPressed: () => _openFollowUpDialog(context, c),
-                  icon: const Icon(Icons.edit_note_rounded, size: 17),
-                  label: const Text('Update'),
-                ),
-              ),
+        if (monitorState.isLoading)
+          const LoadingStateWidget(message: 'Loading IVR responses...')
+        else if (monitorState.errorMessage != null && responses.isEmpty)
+          ErrorStateWidget(
+            message: monitorState.errorMessage!,
+            onRetry: () => context.read<CallingMonitorCubit>().loadResponses(),
+          )
+        else
+          ResponsivePaginatedCollection<CallRecordModel>(
+            items: filtered,
+            rowsPerPage: 6,
+            columns: const [
+              DataColumn(label: Text('Partner & Contact')),
+              DataColumn(label: Text('Campaign')),
+              DataColumn(label: Text('IVR Lead Status')),
+              DataColumn(label: Text('Timestamp')),
             ],
-          ),
-          mobileCardBuilder: (c) => SaasCard(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    Text(
-                      c.organizationName,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    _responseBadge(c.leadStatus, c.dtmfInput),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text('${c.contactName} • ${c.mobileNumber}'),
-                Text(
-                  c.notes,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.textMuted,
+            rowBuilder: (c) => DataRow(
+              cells: [
+                DataCell(
+                  Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        c.organizationName,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        '${c.contactName} • ${c.mobileNumber}',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.textMuted,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: () => _openFollowUpDialog(context, c),
-                  icon: const Icon(Icons.edit_note_rounded, size: 17),
-                  label: const Text('Update Follow-Up'),
-                ),
+                DataCell(Text(c.campaignName)),
+                DataCell(_responseBadge(c.leadStatus, c.dtmfInput)),
+                DataCell(Text(c.timestamp)),
               ],
             ),
+            mobileCardBuilder: (c) => SaasCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      Text(
+                        c.organizationName,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      _responseBadge(c.leadStatus, c.dtmfInput),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text('${c.contactName} • ${c.mobileNumber}'),
+                  Text(
+                    '${c.campaignName} • ${c.timestamp}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ),
       ],
     );
   }
@@ -176,71 +170,5 @@ class _ResponseManagementScreenState extends State<ResponseManagementScreen> {
       LeadStatus.none => (AppColors.textMuted, 'none'),
     };
     return StatusBadge(label: label, color: color);
-  }
-
-  Future<void> _openFollowUpDialog(
-    BuildContext context,
-    CallRecordModel c,
-  ) async {
-    var status = c.leadStatus;
-    final notesCtrl = TextEditingController(text: c.notes);
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('Update Lead: ${c.organizationName}'),
-          content: SizedBox(
-            width: Responsive.dialogWidth(ctx, maxWidth: 460),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<LeadStatus>(
-                  isExpanded: true,
-                  initialValue: status,
-                  decoration: const InputDecoration(labelText: 'lead_status'),
-                  items: [
-                    for (final s in LeadStatus.values)
-                      DropdownMenuItem(value: s, child: Text(s.apiValue)),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setDialogState(() => status = v);
-                  },
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: notesCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Coordinator Follow-Up Notes',
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            OutlinedButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                context.read<CallingMonitorCubit>().updateFollowUp(
-                  id: c.id,
-                  leadStatus: status,
-                  notes: notesCtrl.text.trim(),
-                );
-                Navigator.of(ctx).pop();
-                showAppSnackBar(
-                  context,
-                  'Updated lead status for ${c.organizationName}',
-                );
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }

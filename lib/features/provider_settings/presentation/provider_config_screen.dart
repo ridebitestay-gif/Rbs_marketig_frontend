@@ -1,18 +1,35 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
+import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/saas_card.dart';
 import '../cubit/providers_cubit.dart';
 
-class ProviderConfigScreen extends StatelessWidget {
+class ProviderConfigScreen extends StatefulWidget {
   const ProviderConfigScreen({super.key});
 
   @override
+  State<ProviderConfigScreen> createState() => _ProviderConfigScreenState();
+}
+
+class _ProviderConfigScreenState extends State<ProviderConfigScreen> {
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (mounted) context.read<ProvidersCubit>().loadProviders();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final configs = context.watch<ProvidersCubit>().state.items;
+    final state = context.watch<ProvidersCubit>().state;
+    final configs = state.items;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -20,12 +37,17 @@ class ProviderConfigScreen extends StatelessWidget {
         PageHeader(
           title: 'Provider Configuration',
           subtitle:
-              'Configure Telephony, SMS, WhatsApp & Storage adapters (GET / POST /providers).',
+              'Manage Telephony, SMS, WhatsApp & Storage adapters (GET / POST /providers).',
           actions: [
             OutlinedButton.icon(
               onPressed: () => context.read<ProvidersCubit>().loadProviders(),
               icon: const Icon(Icons.refresh_rounded, size: 17),
               label: const Text('Sync API'),
+            ),
+            ElevatedButton.icon(
+              onPressed: () => _openProviderDialog(context),
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('Add Provider'),
             ),
           ],
         ),
@@ -38,7 +60,7 @@ class ProviderConfigScreen extends StatelessWidget {
               SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Security Notice: Never enter or store live API secrets in frontend code. Use backend .env placeholders.',
+                  'Security Notice: Store live API secrets only in backend environment variables or secret managers — never embed secrets in frontend code.',
                   style: TextStyle(
                     fontSize: 12.5,
                     color: AppColors.textPrimary,
@@ -49,236 +71,310 @@ class ProviderConfigScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
-        for (final p in configs) ...[
-          SaasCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 10,
-                  runSpacing: 8,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${p.channel.apiValue.toUpperCase()} • ${p.displayName}',
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
+        if (state.isLoading && configs.isEmpty)
+          const LoadingStateWidget(
+            message: 'Loading provider configurations...',
+          )
+        else if (state.errorMessage != null && configs.isEmpty)
+          ErrorStateWidget(
+            message: state.errorMessage!,
+            onRetry: () => context.read<ProvidersCubit>().loadProviders(),
+          )
+        else if (configs.isEmpty)
+          EmptyStateWidget(
+            icon: Icons.hub_outlined,
+            title: 'No providers configured yet',
+            message:
+                'Register a Telephony, SMS, WhatsApp BSP, or Storage adapter using POST /providers.',
+            actionLabel: 'Add Provider',
+            onAction: () => _openProviderDialog(context),
+          )
+        else
+          for (final p in configs) ...[
+            SaasCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${p.channel.apiValue.toUpperCase()} • ${p.displayName}',
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
-                        Text(
-                          'provider_name: ${p.providerName}',
-                          style: const TextStyle(
-                            fontSize: 13,
-                            color: AppColors.textSecondary,
+                          Text(
+                            'provider_name: ${p.providerName} • ID #${p.id}',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: AppColors.textSecondary,
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        StatusBadge(
-                          label: 'MODE: ${p.mode.apiValue.toUpperCase()}',
-                          color: p.isMockMode
-                              ? AppColors.warning
-                              : AppColors.success,
-                        ),
-                        StatusBadge(
-                          label: p.isConfigured ? 'CONFIGURED' : 'KEYS PENDING',
-                          color: p.isConfigured
-                              ? AppColors.success
-                              : AppColors.danger,
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 24,
-                  runSpacing: 10,
-                  children: [
-                    _FieldKv('Caller ID / Sender', p.callerIdOrHeader),
-                    _FieldKv('API Key Env Var', p.apiKeyPlaceholder),
-                    _FieldKv('Secret / Entity Var', p.apiSecretPlaceholder),
-                    _FieldKv('Webhook Endpoint', p.webhookUrl),
-                    _FieldKv('Max Concurrent', '${p.maxConcurrentCalls}'),
-                    _FieldKv('Rate Limit (CPS)', '${p.callsPerSecond}/sec'),
-                    _FieldKv('Daily Cap', '${p.dailyLimit}'),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                const Divider(height: 1),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ElevatedButton.icon(
-                      onPressed: () => _openEditProviderDialog(context, p),
-                      icon: const Icon(Icons.tune_rounded, size: 17),
-                      label: const Text('Edit Adapter Settings'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        showAppSnackBar(
-                          context,
-                          'Mock Adapter Ping OK (${p.channel.apiValue}) — mode=${p.mode.apiValue}',
-                        );
-                      },
-                      icon: const Icon(Icons.network_check_rounded, size: 17),
-                      label: const Text('Test Mock Adapter'),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          StatusBadge(
+                            label: 'MODE: ${p.mode.apiValue.toUpperCase()}',
+                            color: p.isMockMode
+                                ? AppColors.warning
+                                : AppColors.success,
+                          ),
+                          StatusBadge(
+                            label: p.isActive ? 'ACTIVE' : 'INACTIVE',
+                            color: p.isActive
+                                ? AppColors.success
+                                : AppColors.textMuted,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (p.configJson.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Wrap(
+                        spacing: 14,
+                        runSpacing: 6,
+                        children: [
+                          for (final entry in p.configJson.entries)
+                            Text(
+                              '${entry.key}: ${entry.value}',
+                              style: const TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 12,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ],
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            _openProviderDialog(context, existing: p),
+                        icon: const Icon(Icons.tune_rounded, size: 17),
+                        label: const Text('Update Configuration'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final nextMode = p.isMockMode
+                              ? ProviderMode.live
+                              : ProviderMode.mock;
+                          final err = await context
+                              .read<ProvidersCubit>()
+                              .saveProvider(
+                                channel: p.channel,
+                                providerName: p.providerName,
+                                displayName: p.displayName,
+                                mode: nextMode,
+                                configJson: p.configJson,
+                              );
+                          if (!context.mounted) return;
+                          if (err != null) {
+                            showAppSnackBar(context, err, isError: true);
+                          } else {
+                            showAppSnackBar(
+                              context,
+                              'Saved ${p.displayName} with mode=${nextMode.apiValue}',
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                        label: Text(
+                          p.isMockMode ? 'Switch to Live' : 'Switch to Mock',
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 14),
-        ],
+            const SizedBox(height: 12),
+          ],
       ],
     );
   }
 
-  Future<void> _openEditProviderDialog(
-    BuildContext context,
-    ProviderConfigModel p,
-  ) async {
-    final callerCtrl = TextEditingController(text: p.callerIdOrHeader);
-    final webhookCtrl = TextEditingController(text: p.webhookUrl);
-    var mode = p.mode;
-    var concurrent = p.maxConcurrentCalls;
-    var cps = p.callsPerSecond;
-    var daily = p.dailyLimit;
+  Future<void> _openProviderDialog(
+    BuildContext context, {
+    ProviderConfigModel? existing,
+  }) async {
+    final cubit = context.read<ProvidersCubit>();
+    var channel = existing?.channel ?? ProviderChannel.telephony;
+    var mode = existing?.mode ?? ProviderMode.mock;
+    final providerNameCtrl = TextEditingController(
+      text: existing?.providerName ?? '',
+    );
+    final displayNameCtrl = TextEditingController(
+      text: existing?.displayName ?? '',
+    );
+    final configCtrl = TextEditingController(
+      text: existing != null && existing.configJson.isNotEmpty
+          ? const JsonEncoder.withIndent('  ').convert(existing.configJson)
+          : '{}',
+    );
+    final formKey = GlobalKey<FormState>();
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('Configure ${p.channel.apiValue}'),
-          content: SizedBox(
-            width: Responsive.dialogWidth(ctx, maxWidth: 480),
+          title: Text(
+            existing == null
+                ? 'Register Provider Account'
+                : 'Configure ${existing.displayName}',
+          ),
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: Responsive.dialogWidth(ctx, maxWidth: 480),
+            ),
             child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  DropdownButtonFormField<ProviderMode>(
-                    isExpanded: true,
-                    initialValue: mode,
-                    decoration: const InputDecoration(labelText: 'mode'),
-                    items: [
-                      for (final m in ProviderMode.values)
-                        DropdownMenuItem(value: m, child: Text(m.apiValue)),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setDialogState(() => mode = v);
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  TextFormField(
-                    controller: callerCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Caller ID / Sender Header Placeholder',
+              child: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    DropdownButtonFormField<ProviderChannel>(
+                      initialValue: channel,
+                      decoration: const InputDecoration(labelText: 'Channel *'),
+                      items: [
+                        for (final c in ProviderChannel.values)
+                          DropdownMenuItem(
+                            value: c,
+                            child: Text(c.apiValue.toUpperCase()),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDialogState(() => channel = v);
+                      },
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextFormField(
-                    controller: webhookCtrl,
-                    decoration: const InputDecoration(labelText: 'Webhook URL'),
-                  ),
-                  const SizedBox(height: 14),
-                  Text('Max Concurrent: $concurrent'),
-                  Slider(
-                    value: concurrent.toDouble(),
-                    min: 1,
-                    max: 25,
-                    divisions: 24,
-                    onChanged: (v) =>
-                        setDialogState(() => concurrent = v.round()),
-                  ),
-                  Text('Calls / Messages per Second (CPS): $cps'),
-                  Slider(
-                    value: cps.toDouble(),
-                    min: 1,
-                    max: 15,
-                    divisions: 14,
-                    onChanged: (v) => setDialogState(() => cps = v.round()),
-                  ),
-                  Text('Daily Limit: $daily'),
-                  Slider(
-                    value: daily.toDouble(),
-                    min: 100,
-                    max: 10000,
-                    divisions: 99,
-                    onChanged: (v) => setDialogState(() => daily = v.round()),
-                  ),
-                ],
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: providerNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Provider Adapter Name *',
+                        hintText: 'e.g. exotel, gupshup, mock_telephony',
+                      ),
+                      validator: (v) =>
+                          (v == null || v.trim().isEmpty) ? 'Required' : null,
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: displayNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Display Name *',
+                        hintText: 'e.g. Exotel Cloud Telephony',
+                      ),
+                      validator: (v) =>
+                          (v == null || v.trim().isEmpty) ? 'Required' : null,
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<ProviderMode>(
+                      initialValue: mode,
+                      decoration: const InputDecoration(
+                        labelText: 'Execution Mode *',
+                      ),
+                      items: [
+                        for (final m in ProviderMode.values)
+                          DropdownMenuItem(
+                            value: m,
+                            child: Text(m.apiValue.toUpperCase()),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDialogState(() => mode = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: configCtrl,
+                      maxLines: 4,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12.5,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Non-Secret Config JSON',
+                        hintText: '{"caller_id": "+91...", "region": "in"}',
+                      ),
+                      validator: (v) {
+                        final raw = (v ?? '').trim();
+                        if (raw.isEmpty) return null;
+                        try {
+                          final decoded = jsonDecode(raw);
+                          if (decoded is! Map<String, dynamic>) {
+                            return 'Must be a JSON object';
+                          }
+                        } catch (_) {
+                          return 'Invalid JSON format';
+                        }
+                        return null;
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
           actions: [
-            OutlinedButton(
+            TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
               onPressed: () async {
-                await context.read<ProvidersCubit>().saveProvider(
-                  p.copyWith(
-                    mode: mode,
-                    callerIdOrHeader: callerCtrl.text.trim(),
-                    webhookUrl: webhookCtrl.text.trim(),
-                    maxConcurrentCalls: concurrent,
-                    callsPerSecond: cps,
-                    dailyLimit: daily,
-                  ),
+                if (!(formKey.currentState?.validate() ?? false)) return;
+                final rawJson = configCtrl.text.trim();
+                final parsedConfig = rawJson.isEmpty
+                    ? <String, dynamic>{}
+                    : (jsonDecode(rawJson) as Map<String, dynamic>);
+                final err = await cubit.saveProvider(
+                  channel: channel,
+                  providerName: providerNameCtrl.text.trim(),
+                  displayName: displayNameCtrl.text.trim(),
+                  mode: mode,
+                  configJson: parsedConfig,
                 );
-                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (!ctx.mounted) return;
+                if (err != null) {
+                  showAppSnackBar(ctx, err, isError: true);
+                  return;
+                }
+                Navigator.of(ctx).pop();
                 if (context.mounted) {
                   showAppSnackBar(
                     context,
-                    'Saved ${p.channel.apiValue} adapter config',
+                    'Provider "${displayNameCtrl.text.trim()}" saved',
                   );
                 }
               },
-              child: const Text('Save Config'),
+              child: const Text('Save Provider'),
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _FieldKv extends StatelessWidget {
-  const _FieldKv(this.k, this.v);
-
-  final String k;
-  final String v;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 240,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            k,
-            style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            v,
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-          ),
-        ],
       ),
     );
   }

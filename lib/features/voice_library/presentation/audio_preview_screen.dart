@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../../utils/api_constants.dart';
 import '../cubit/voice_library_cubit.dart';
 
 class AudioPreviewScreen extends StatefulWidget {
@@ -24,12 +25,25 @@ class _AudioPreviewScreenState extends State<AudioPreviewScreen> {
   Timer? _timer;
 
   @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (!mounted) return;
+      final cubit = context.read<VoiceLibraryCubit>();
+      if (cubit.state.items.isEmpty) {
+        cubit.loadVoiceAssets();
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _timer?.cancel();
     super.dispose();
   }
 
   void _togglePlay(int totalSeconds) {
+    final maxSec = totalSeconds <= 0 ? 30 : totalSeconds;
     if (_playing) {
       _timer?.cancel();
       setState(() => _playing = false);
@@ -40,7 +54,7 @@ class _AudioPreviewScreenState extends State<AudioPreviewScreen> {
       if (!mounted) return;
       setState(() {
         _positionSeconds += 0.25 * _speed;
-        if (_positionSeconds >= totalSeconds) {
+        if (_positionSeconds >= maxSec) {
           _positionSeconds = 0;
           _playing = false;
           _timer?.cancel();
@@ -59,15 +73,20 @@ class _AudioPreviewScreenState extends State<AudioPreviewScreen> {
         icon: Icons.audio_file_outlined,
         title: 'Voice recording not found',
         message: 'Return to Voice Library to select an audio asset.',
-        actionLabel: 'Back to Voice Library',
+        actionLabel: 'Back',
         onAction: () => context.pop(),
       );
     }
 
-    final total = voice.durationSeconds.toDouble();
-    final progress = total == 0
-        ? 0.0
-        : (_positionSeconds / total).clamp(0.0, 1.0);
+    final total = (voice.durationSeconds <= 0 ? 30 : voice.durationSeconds)
+        .toDouble();
+    final progress = (_positionSeconds / total).clamp(0.0, 1.0);
+    final normalizedPath = voice.fileUrl.startsWith('/')
+        ? voice.fileUrl
+        : '/${voice.fileUrl}';
+    final resolvedUrl = voice.fileUrl.startsWith('http')
+        ? voice.fileUrl
+        : '${ApiConstants.socketUrl}$normalizedPath';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -104,7 +123,7 @@ class _AudioPreviewScreenState extends State<AudioPreviewScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${voice.language} • ${voice.categoryName} • ${voice.fileUrl}',
+                        '${voice.language} • $resolvedUrl',
                         style: const TextStyle(color: AppColors.textMuted),
                       ),
                     ],
@@ -187,8 +206,7 @@ class _AudioPreviewScreenState extends State<AudioPreviewScreen> {
                               style: IconButton.styleFrom(
                                 backgroundColor: AppColors.primary,
                               ),
-                              onPressed: () =>
-                                  _togglePlay(voice.durationSeconds),
+                              onPressed: () => _togglePlay(total.toInt()),
                               icon: Icon(
                                 _playing
                                     ? Icons.pause_rounded
@@ -212,7 +230,7 @@ class _AudioPreviewScreenState extends State<AudioPreviewScreen> {
                             ),
                             const SizedBox(width: 8),
                             Text(
-                              '${_positionSeconds.toStringAsFixed(0)}s / ${voice.durationSeconds}s',
+                              '${_positionSeconds.toStringAsFixed(0)}s / ${total.toInt()}s',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontWeight: FontWeight.w600,
@@ -236,28 +254,9 @@ class _AudioPreviewScreenState extends State<AudioPreviewScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
-              const Text(
-                'Voice Script / Transcript',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Text(
-                  voice.transcript,
-                  style: const TextStyle(fontSize: 14, height: 1.6),
-                ),
-              ),
               const SizedBox(height: 12),
               Text(
-                'Uploaded by ${voice.uploadedBy} on ${voice.uploadedAt}',
+                'Static Media URL: $resolvedUrl • Uploaded: ${voice.uploadedAt}',
                 style: const TextStyle(
                   fontSize: 12,
                   color: AppColors.textMuted,

@@ -21,6 +21,14 @@ class _CampaignListScreenState extends State<CampaignListScreen> {
   CampaignStatus? _statusFilter;
 
   @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (mounted) context.read<CampaignsCubit>().loadCampaigns();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final campaignsState = context.watch<CampaignsCubit>().state;
     final filtered = campaignsState.items.where((c) {
@@ -38,12 +46,12 @@ class _CampaignListScreenState extends State<CampaignListScreen> {
         PageHeader(
           title: 'Campaign Management',
           subtitle:
-              'Create, validate, schedule, pause, and monitor outbound calling campaigns (GET / POST /campaigns).',
+              'Create, validate, start, pause, and resume outbound calling campaigns (GET / POST /campaigns).',
           actions: [
             OutlinedButton.icon(
               onPressed: () => context.read<CampaignsCubit>().loadCampaigns(),
               icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Sync API'),
+              label: const Text('Refresh'),
             ),
             ElevatedButton.icon(
               onPressed: () => context.push('/campaigns/create'),
@@ -93,12 +101,19 @@ class _CampaignListScreenState extends State<CampaignListScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        if (filtered.isEmpty)
+        if (campaignsState.isLoading)
+          const LoadingStateWidget(message: 'Loading campaigns...')
+        else if (campaignsState.errorMessage != null &&
+            campaignsState.items.isEmpty)
+          ErrorStateWidget(
+            message: campaignsState.errorMessage!,
+            onRetry: () => context.read<CampaignsCubit>().loadCampaigns(),
+          )
+        else if (filtered.isEmpty)
           EmptyStateWidget(
             icon: Icons.campaign_outlined,
             title: 'No campaigns found',
-            message:
-                'Create a new calling campaign using the multi-step wizard.',
+            message: 'Create a new calling campaign using the wizard.',
             actionLabel: 'Create Campaign',
             onAction: () => context.push('/campaigns/create'),
           )
@@ -126,7 +141,7 @@ class _CampaignListScreenState extends State<CampaignListScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${c.categoryName} • ${c.contactListLabel} • ${c.voiceTitle}',
+                            '${c.categoryName} • ${c.voiceTitle} • ${c.ivrFlowName}',
                             style: const TextStyle(
                               fontSize: 12.5,
                               color: AppColors.textMuted,
@@ -197,22 +212,29 @@ class _CampaignListScreenState extends State<CampaignListScreen> {
                       ),
                       OutlinedButton.icon(
                         onPressed: () async {
-                          final msg = await context
+                          final (valid, msg) = await context
                               .read<CampaignsCubit>()
                               .validateCampaign(c.id);
-                          if (context.mounted) showAppSnackBar(context, msg);
+                          if (context.mounted) {
+                            showAppSnackBar(context, msg, isError: !valid);
+                          }
                         },
                         icon: const Icon(Icons.fact_check_outlined, size: 17),
                         label: const Text('Validate'),
                       ),
-                      if (c.status == CampaignStatus.running)
+                      if (c.status == CampaignStatus.running ||
+                          c.status == CampaignStatus.queued)
                         OutlinedButton.icon(
                           onPressed: () async {
-                            await context.read<CampaignsCubit>().pauseCampaign(
-                              c.id,
-                            );
+                            final err = await context
+                                .read<CampaignsCubit>()
+                                .pauseCampaign(c.id);
                             if (context.mounted) {
-                              showAppSnackBar(context, '${c.name} paused');
+                              showAppSnackBar(
+                                context,
+                                err ?? '${c.name} paused',
+                                isError: err != null,
+                              );
                             }
                           },
                           icon: const Icon(Icons.pause_rounded, size: 17),
@@ -221,11 +243,15 @@ class _CampaignListScreenState extends State<CampaignListScreen> {
                       if (c.status == CampaignStatus.paused)
                         OutlinedButton.icon(
                           onPressed: () async {
-                            await context.read<CampaignsCubit>().resumeCampaign(
-                              c.id,
-                            );
+                            final err = await context
+                                .read<CampaignsCubit>()
+                                .resumeCampaign(c.id);
                             if (context.mounted) {
-                              showAppSnackBar(context, '${c.name} resumed');
+                              showAppSnackBar(
+                                context,
+                                err ?? '${c.name} resumed',
+                                isError: err != null,
+                              );
                             }
                           },
                           icon: const Icon(Icons.play_arrow_rounded, size: 17),
@@ -236,36 +262,31 @@ class _CampaignListScreenState extends State<CampaignListScreen> {
                           c.status == CampaignStatus.draft)
                         OutlinedButton.icon(
                           onPressed: () async {
-                            await context.read<CampaignsCubit>().startCampaign(
-                              c.id,
-                            );
+                            final cubit = context.read<CampaignsCubit>();
+                            if (!c.complianceApproved) {
+                              final (valid, msg) = await cubit.validateCampaign(
+                                c.id,
+                              );
+                              if (!context.mounted) return;
+                              if (!valid) {
+                                showAppSnackBar(context, msg, isError: true);
+                                return;
+                              }
+                            }
+                            final err = await cubit.startCampaign(c.id);
                             if (context.mounted) {
-                              showAppSnackBar(context, '${c.name} started');
+                              showAppSnackBar(
+                                context,
+                                err ?? '${c.name} started',
+                                isError: err != null,
+                              );
                             }
                           },
                           icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                          label: const Text('Start'),
+                          label: Text(
+                            c.complianceApproved ? 'Start' : 'Validate & Start',
+                          ),
                         ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.danger,
-                        ),
-                        onPressed: () async {
-                          final ok = await showConfirmDialog(
-                            context,
-                            title: 'Delete Campaign',
-                            message: 'Delete campaign "${c.name}"?',
-                            confirmLabel: 'Delete',
-                            isDanger: true,
-                          );
-                          if (ok && context.mounted) {
-                            context.read<CampaignsCubit>().deleteCampaign(c.id);
-                            showAppSnackBar(context, 'Campaign deleted');
-                          }
-                        },
-                        icon: const Icon(Icons.delete_outline, size: 17),
-                        label: const Text('Delete'),
-                      ),
                     ],
                   ),
                 ],

@@ -19,6 +19,14 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   String _search = '';
 
   @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (mounted) context.read<CategoriesCubit>().loadCategories();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final catState = context.watch<CategoriesCubit>().state;
     final filtered = catState.items
@@ -46,7 +54,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
             OutlinedButton.icon(
               onPressed: () => context.read<CategoriesCubit>().loadCategories(),
               icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Sync API'),
+              label: const Text('Refresh'),
             ),
             ElevatedButton.icon(
               onPressed: () => _openCategoryDialog(context),
@@ -67,11 +75,16 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
         ),
         const SizedBox(height: 16),
         if (catState.isLoading)
-          const LoadingStateWidget(message: 'Loading categories from API...')
+          const LoadingStateWidget(message: 'Loading categories...')
+        else if (catState.errorMessage != null && catState.items.isEmpty)
+          ErrorStateWidget(
+            message: catState.errorMessage!,
+            onRetry: () => context.read<CategoriesCubit>().loadCategories(),
+          )
         else if (filtered.isEmpty)
           EmptyStateWidget(
             icon: Icons.category_outlined,
-            title: 'No matching categories',
+            title: 'No categories found',
             message:
                 'Create a new partner category to segment contacts and campaigns.',
             actionLabel: 'Add Category',
@@ -170,13 +183,14 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                                     Switch(
                                       value: cat.isActive,
                                       onChanged: (_) async {
-                                        await context
+                                        final err = await context
                                             .read<CategoriesCubit>()
                                             .toggleActive(cat.id);
                                         if (context.mounted) {
                                           showAppSnackBar(
                                             context,
-                                            '${cat.name} status updated',
+                                            err ?? '${cat.name} status updated',
+                                            isError: err != null,
                                           );
                                         }
                                       },
@@ -215,13 +229,15 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                                           isDanger: true,
                                         );
                                         if (ok && context.mounted) {
-                                          await context
+                                          final err = await context
                                               .read<CategoriesCubit>()
                                               .deleteCategory(cat.id);
                                           if (context.mounted) {
                                             showAppSnackBar(
                                               context,
-                                              'Category "${cat.name}" deleted',
+                                              err ??
+                                                  'Category "${cat.name}" deleted',
+                                              isError: err != null,
                                             );
                                           }
                                         }
@@ -360,10 +376,11 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                     .toList();
                 final name = nameCtrl.text.trim();
                 final slug = name.toLowerCase().replaceAll(RegExp(r'\s+'), '-');
+                String? err;
                 if (existing == null) {
-                  await context.read<CategoriesCubit>().addCategory(
+                  err = await context.read<CategoriesCubit>().addCategory(
                     CategoryModel(
-                      id: 'cat_${DateTime.now().millisecondsSinceEpoch}',
+                      id: '',
                       name: name,
                       slug: slug,
                       description: descCtrl.text.trim(),
@@ -373,11 +390,8 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                       iconName: iconName,
                     ),
                   );
-                  if (context.mounted) {
-                    showAppSnackBar(context, 'Category "$name" created');
-                  }
                 } else {
-                  await context.read<CategoriesCubit>().updateCategory(
+                  err = await context.read<CategoriesCubit>().updateCategory(
                     existing.copyWith(
                       name: name,
                       slug: slug,
@@ -387,11 +401,15 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                       iconName: iconName,
                     ),
                   );
-                  if (context.mounted) {
-                    showAppSnackBar(context, 'Category "$name" updated');
-                  }
                 }
                 if (ctx.mounted) Navigator.of(ctx).pop();
+                if (context.mounted) {
+                  showAppSnackBar(
+                    context,
+                    err ?? 'Category "$name" saved',
+                    isError: err != null,
+                  );
+                }
               },
               child: Text(existing == null ? 'Create' : 'Save Changes'),
             ),

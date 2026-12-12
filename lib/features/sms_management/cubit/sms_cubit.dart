@@ -1,7 +1,6 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
-import '../../../core/state/demo_seed_data.dart';
 import '../../../utils/api_constants.dart';
 import '../../../utils/api_service.dart';
 
@@ -10,42 +9,40 @@ class SmsState extends Equatable {
     required this.templates,
     required this.logs,
     required this.isLoading,
+    this.errorMessage,
   });
 
   final List<SmsTemplateModel> templates;
   final List<SmsLogModel> logs;
   final bool isLoading;
+  final String? errorMessage;
 
   SmsState copyWith({
     List<SmsTemplateModel>? templates,
     List<SmsLogModel>? logs,
     bool? isLoading,
+    String? errorMessage,
   }) {
     return SmsState(
       templates: templates ?? this.templates,
       logs: logs ?? this.logs,
       isLoading: isLoading ?? this.isLoading,
+      errorMessage: errorMessage,
     );
   }
 
   @override
-  List<Object?> get props => [templates, logs, isLoading];
+  List<Object?> get props => [templates, logs, isLoading, errorMessage];
 }
 
 class SmsCubit extends Cubit<SmsState> {
   SmsCubit(this._api)
-    : super(
-        const SmsState(
-          templates: DemoSeedData.smsTemplates,
-          logs: DemoSeedData.smsLogs,
-          isLoading: false,
-        ),
-      );
+    : super(const SmsState(templates: [], logs: [], isLoading: false));
 
   final ApiService _api;
 
   Future<void> loadAll() async {
-    emit(state.copyWith(isLoading: true));
+    emit(state.copyWith(isLoading: true, errorMessage: null));
     try {
       final tData = await _api.get(ApiConstants.smsTemplates);
       final lData = await _api.get(ApiConstants.smsLogs);
@@ -55,63 +52,44 @@ class SmsCubit extends Cubit<SmsState> {
       final lList = _extractList(
         lData,
       ).map((e) => SmsLogModel.fromJson(e as Map<String, dynamic>)).toList();
-      if (tList.isNotEmpty || lList.isNotEmpty) {
-        emit(
-          SmsState(
-            templates: tList.isNotEmpty ? tList : state.templates,
-            logs: lList.isNotEmpty ? lList : state.logs,
-            isLoading: false,
-          ),
-        );
-        return;
-      }
-    } catch (_) {}
-    emit(state.copyWith(isLoading: false));
+      emit(SmsState(templates: tList, logs: lList, isLoading: false));
+    } on ApiException catch (e) {
+      emit(state.copyWith(isLoading: false, errorMessage: e.message));
+    } catch (e) {
+      emit(state.copyWith(isLoading: false, errorMessage: e.toString()));
+    }
   }
 
-  Future<void> createTemplate(SmsTemplateModel template) async {
+  Future<String?> createTemplate({
+    required String name,
+    String? dltTemplateId,
+    String? senderHeader,
+    required String content,
+  }) async {
     try {
       final data = await _api.post(
         ApiConstants.smsTemplates,
-        data: template.toCreateJson(),
+        data: {
+          'name': name,
+          if (dltTemplateId != null && dltTemplateId.isNotEmpty)
+            'dlt_template_id': dltTemplateId,
+          if (senderHeader != null && senderHeader.isNotEmpty)
+            'sender_header': senderHeader,
+          'content': content,
+        },
       );
       if (data is Map<String, dynamic>) {
         final created = SmsTemplateModel.fromJson(data);
         emit(state.copyWith(templates: [created, ...state.templates]));
-        return;
+      } else {
+        await loadAll();
       }
-    } catch (_) {}
-    emit(state.copyWith(templates: [template, ...state.templates]));
-  }
-
-  void updateTemplate(SmsTemplateModel updated) {
-    emit(
-      state.copyWith(
-        templates: [
-          for (final t in state.templates)
-            if (t.id == updated.id) updated else t,
-        ],
-      ),
-    );
-  }
-
-  void deleteTemplate(String id) {
-    emit(
-      state.copyWith(
-        templates: state.templates.where((t) => t.id != id).toList(),
-      ),
-    );
-  }
-
-  void retryLog(String id) {
-    emit(
-      state.copyWith(
-        logs: [
-          for (final l in state.logs)
-            if (l.id == id) l.copyWith(status: SmsLogStatus.queued) else l,
-        ],
-      ),
-    );
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 
   List<dynamic> _extractList(dynamic data) {

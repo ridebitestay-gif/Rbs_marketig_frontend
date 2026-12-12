@@ -27,6 +27,7 @@ class ApiConstants {
   static const String health = '/health';
 
   // Auth & RBAC
+  static const String authRegister = '/auth/register';
   static const String authLogin = '/auth/login';
   static const String authRefresh = '/auth/refresh';
   static const String authMe = '/auth/me';
@@ -34,6 +35,7 @@ class ApiConstants {
   // Staff & Roles
   static const String admins = '/admins';
   static const String roles = '/roles';
+  static String roleById(String id) => '/roles/$id';
 
   // Categories
   static const String categories = '/categories';

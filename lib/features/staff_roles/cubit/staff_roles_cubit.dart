@@ -1,167 +1,207 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
-import '../../../core/state/demo_seed_data.dart';
 import '../../../utils/api_constants.dart';
 import '../../../utils/api_service.dart';
 
 class StaffRolesState extends Equatable {
   const StaffRolesState({
     required this.staff,
-    required this.permissions,
+    required this.roles,
     required this.isLoading,
+    this.errorMessage,
   });
 
   final List<StaffMemberModel> staff;
-  final Map<StaffRole, Map<String, bool>> permissions;
+  final List<RoleModel> roles;
   final bool isLoading;
+  final String? errorMessage;
 
   StaffRolesState copyWith({
     List<StaffMemberModel>? staff,
-    Map<StaffRole, Map<String, bool>>? permissions,
+    List<RoleModel>? roles,
     bool? isLoading,
+    String? errorMessage,
   }) {
     return StaffRolesState(
       staff: staff ?? this.staff,
-      permissions: permissions ?? this.permissions,
+      roles: roles ?? this.roles,
       isLoading: isLoading ?? this.isLoading,
+      errorMessage: errorMessage,
     );
   }
 
   @override
-  List<Object?> get props => [staff, permissions, isLoading];
+  List<Object?> get props => [staff, roles, isLoading, errorMessage];
 }
 
 class StaffRolesCubit extends Cubit<StaffRolesState> {
   StaffRolesCubit(this._api)
-    : super(
-        const StaffRolesState(
-          staff: DemoSeedData.staffMembers,
-          permissions: {
-            StaffRole.superAdmin: {
-              'admins:read': true,
-              'admins:write': true,
-              'roles:read': true,
-              'roles:write': true,
-              'audit_logs:read': true,
-              'campaigns:execute': true,
-              'recordings:access': true,
-              'csv:approve': true,
-            },
-            StaffRole.campaignManager: {
-              'admins:read': true,
-              'admins:write': false,
-              'roles:read': true,
-              'roles:write': false,
-              'audit_logs:read': true,
-              'campaigns:execute': true,
-              'recordings:access': false,
-              'csv:approve': true,
-            },
-            StaffRole.operator: {
-              'admins:read': false,
-              'admins:write': false,
-              'roles:read': false,
-              'roles:write': false,
-              'audit_logs:read': false,
-              'campaigns:execute': false,
-              'recordings:access': false,
-              'csv:approve': false,
-            },
-          },
-          isLoading: false,
-        ),
-      );
+    : super(const StaffRolesState(staff: [], roles: [], isLoading: false));
 
   final ApiService _api;
 
-  Future<void> loadAll() async {
-    emit(state.copyWith(isLoading: true));
+  Future<void> loadRoles() async {
     try {
-      final adminsData = await _api.get(
-        ApiConstants.admins,
-        queryParameters: {'page': 1, 'limit': 20},
-      );
-      final rawAdmins = adminsData is Map<String, dynamic>
-          ? (adminsData['items'] as List<dynamic>? ?? [])
-          : <dynamic>[];
-      if (rawAdmins.isNotEmpty) {
-        final parsed = rawAdmins
-            .map((e) => StaffMemberModel.fromJson(e as Map<String, dynamic>))
-            .toList();
-        emit(state.copyWith(staff: parsed, isLoading: false));
-        return;
-      }
+      final data = await _api.get(ApiConstants.roles);
+      final raw = data is Map<String, dynamic>
+          ? (data['items'] as List<dynamic>? ?? [])
+          : (data is List ? data : <dynamic>[]);
+      final parsed = raw
+          .map((e) => RoleModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+      emit(state.copyWith(roles: parsed));
     } catch (_) {}
-    emit(state.copyWith(isLoading: false));
   }
 
-  Future<void> addStaff({
-    required StaffMemberModel member,
+  Future<void> loadAll() async {
+    emit(state.copyWith(isLoading: true, errorMessage: null));
+    try {
+      final rolesFuture = _api.get(ApiConstants.roles);
+      final adminsFuture = _api.get(
+        ApiConstants.admins,
+        queryParameters: {'page': 1, 'limit': 50},
+      );
+      final rolesData = await rolesFuture;
+      final adminsData = await adminsFuture;
+
+      final rawRoles = rolesData is Map<String, dynamic>
+          ? (rolesData['items'] as List<dynamic>? ?? [])
+          : (rolesData is List ? rolesData : <dynamic>[]);
+      final rawAdmins = adminsData is Map<String, dynamic>
+          ? (adminsData['items'] as List<dynamic>? ?? [])
+          : (adminsData is List ? adminsData : <dynamic>[]);
+
+      emit(
+        StaffRolesState(
+          staff: rawAdmins
+              .map((e) => StaffMemberModel.fromJson(e as Map<String, dynamic>))
+              .toList(),
+          roles: rawRoles
+              .map((e) => RoleModel.fromJson(e as Map<String, dynamic>))
+              .toList(),
+          isLoading: false,
+        ),
+      );
+    } on ApiException catch (e) {
+      await loadRoles();
+      emit(state.copyWith(isLoading: false, errorMessage: e.message));
+    } catch (e) {
+      await loadRoles();
+      emit(state.copyWith(isLoading: false, errorMessage: e.toString()));
+    }
+  }
+
+  Future<String?> addStaff({
+    required String fullName,
+    required String email,
     required String password,
+    String? mobile,
+    required AdminUserType usertype,
+    int? roleId,
   }) async {
     try {
       final data = await _api.post(
         ApiConstants.admins,
         data: {
-          'role_id': member.roleId,
-          'full_name': member.fullName,
-          'email': member.email,
-          if (member.mobile.isNotEmpty) 'mobile': member.mobile,
+          'full_name': fullName,
+          'email': email,
           'password': password,
+          if (mobile != null && mobile.isNotEmpty) 'mobile': mobile,
+          'usertype': usertype.apiValue,
+          'role_id': ?roleId,
         },
       );
       if (data is Map<String, dynamic>) {
         final created = StaffMemberModel.fromJson(data);
         emit(state.copyWith(staff: [created, ...state.staff]));
-        return;
+      } else {
+        await loadAll();
       }
-    } catch (_) {}
-    emit(state.copyWith(staff: [member, ...state.staff]));
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 
-  void updateStaff(StaffMemberModel updated) {
-    emit(
-      state.copyWith(
-        staff: [
-          for (final s in state.staff)
-            if (s.id == updated.id) updated else s,
-        ],
-      ),
-    );
-  }
-
-  void toggleActive(String id) {
-    emit(
-      state.copyWith(
-        staff: [
-          for (final s in state.staff)
-            if (s.id == id) s.copyWith(isActive: !s.isActive) else s,
-        ],
-      ),
-    );
-  }
-
-  Future<void> togglePermission(StaffRole role, String permission) async {
-    final next = Map<StaffRole, Map<String, bool>>.from(state.permissions);
-    final roleMap = Map<String, bool>.from(next[role] ?? {});
-    roleMap[permission] = !(roleMap[permission] ?? false);
-    next[role] = roleMap;
-    emit(state.copyWith(permissions: next));
-
+  Future<String?> createRole({
+    required String name,
+    String? description,
+    List<String> permissions = const [],
+  }) async {
     try {
-      final enabledPerms = roleMap.entries
-          .where((e) => e.value)
-          .map((e) => e.key)
-          .toList();
-      await _api.post(
+      final data = await _api.post(
         ApiConstants.roles,
         data: {
-          'name': role.apiValue,
-          'description': role.displayName,
-          'permissions': enabledPerms,
+          'name': name,
+          if (description != null && description.isNotEmpty)
+            'description': description,
+          'permissions': permissions,
         },
       );
-    } catch (_) {}
+      if (data is Map<String, dynamic>) {
+        final created = RoleModel.fromJson(data);
+        emit(state.copyWith(roles: [...state.roles, created]));
+      } else {
+        await loadRoles();
+      }
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
+  }
+
+  Future<String?> updateRole({
+    required String id,
+    required String name,
+    String? description,
+    required List<String> permissions,
+  }) async {
+    try {
+      final data = await _api.put(
+        ApiConstants.roleById(id),
+        data: {
+          'name': name,
+          'description': description ?? '',
+          'permissions': permissions,
+        },
+      );
+      if (data is Map<String, dynamic>) {
+        final updated = RoleModel.fromJson(data);
+        emit(
+          state.copyWith(
+            roles: [
+              for (final r in state.roles)
+                if (r.id == id) updated else r,
+            ],
+          ),
+        );
+      } else {
+        await loadRoles();
+      }
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
+  }
+
+  Future<String?> deleteRole(String id) async {
+    try {
+      await _api.delete(ApiConstants.roleById(id));
+      emit(
+        state.copyWith(roles: state.roles.where((r) => r.id != id).toList()),
+      );
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 }

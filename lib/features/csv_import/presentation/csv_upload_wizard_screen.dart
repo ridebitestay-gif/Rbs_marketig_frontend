@@ -5,7 +5,9 @@ import 'package:go_router/go_router.dart';
 import '../../../core/responsive/responsive.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
+import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../../utils/csv_number_parser.dart';
 import '../../categories/cubit/categories_cubit.dart';
 import '../cubit/csv_import_cubit.dart';
 
@@ -17,73 +19,113 @@ class CsvUploadWizardScreen extends StatefulWidget {
 }
 
 class _CsvUploadWizardScreenState extends State<CsvUploadWizardScreen> {
-  String _selectedSampleFile = 'hospital_contacts_pune_batch.csv';
-  String _selectedCategoryId = '1';
+  String? _selectedCategoryId;
+  bool _markConsentApproved = false;
+  final _numbersCtrl = TextEditingController();
 
-  static const _sampleFiles = [
-    'hospital_contacts_pune_batch.csv',
-    'hotel_partners_maharashtra_q4.csv',
-    'restaurant_highway_leads.csv',
-    'driver_fleet_optin_dec2026.csv',
-  ];
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (mounted) context.read<CategoriesCubit>().loadCategories();
+    });
+  }
 
-  static const _targetFields = [
-    'organization_name',
-    'contact_person',
-    'mobile_number',
-    'city',
-    'contact_type',
-    'source',
-    'consent_status',
-    'ignore_column',
-  ];
+  @override
+  void dispose() {
+    _numbersCtrl.dispose();
+    super.dispose();
+  }
 
-  Future<void> _pickRealCsv(BuildContext context, String catName) async {
+  Future<void> _pickAndUploadCsv(
+    BuildContext context,
+    String categoryId,
+    String categoryName,
+  ) async {
     try {
       final file = await FilePicker.pickFile(
         type: FileType.custom,
-        allowedExtensions: ['csv'],
+        allowedExtensions: ['csv', 'txt'],
       );
-      if (file != null && context.mounted) {
-        final bytes = await file.readAsBytes();
-        if (!context.mounted) return;
-        await context.read<CsvImportCubit>().uploadCsvMultipart(
-          bytes: bytes,
-          fileName: file.name,
-          categoryId: _selectedCategoryId,
-          categoryName: catName,
-        );
-        if (context.mounted) {
-          showAppSnackBar(
-            context,
-            'Uploaded "${file.name}" via POST /contacts/import',
-          );
-        }
-      }
-    } catch (_) {
-      if (context.mounted) {
+      if (file == null || !context.mounted) return;
+      final bytes = await file.readAsBytes();
+      if (!context.mounted) return;
+
+      final err = await context.read<CsvImportCubit>().uploadCsvMultipart(
+        bytes: bytes,
+        fileName: file.name,
+        categoryId: categoryId,
+        categoryName: categoryName,
+        markConsentApproved: _markConsentApproved,
+      );
+      if (!context.mounted) return;
+      if (err != null) {
+        showAppSnackBar(context, err, isError: true);
+      } else {
         showAppSnackBar(
           context,
-          'File picker unavailable on this platform — use demo CSV below',
-          isError: true,
+          'Uploaded "${file.name}" for validation preview',
         );
+        context.push('/csv-preview');
       }
+    } catch (e) {
+      if (context.mounted) {
+        showAppSnackBar(context, 'File selection failed: $e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _uploadPastedNumbers(
+    BuildContext context,
+    String categoryId,
+    String categoryName,
+  ) async {
+    final raw = _numbersCtrl.text.trim();
+    if (raw.isEmpty) {
+      showAppSnackBar(
+        context,
+        'Enter comma-separated phone numbers first',
+        isError: true,
+      );
+      return;
+    }
+    final err = await context.read<CsvImportCubit>().uploadRawNumbersText(
+      rawNumbersText: raw,
+      categoryId: categoryId,
+      categoryName: categoryName,
+      markConsentApproved: _markConsentApproved,
+    );
+    if (!context.mounted) return;
+    if (err != null) {
+      showAppSnackBar(context, err, isError: true);
+    } else {
+      showAppSnackBar(
+        context,
+        'Formatted & uploaded numbers for validation preview',
+      );
+      context.push('/csv-preview');
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final categories = context.watch<CategoriesCubit>().state.items;
+    final catState = context.watch<CategoriesCubit>().state;
+    final categories = catState.items;
     final csvState = context.watch<CsvImportCubit>().state;
     final session = csvState.session;
     final isMobile = Responsive.isMobile(context);
 
-    final validCategoryId = categories.any((c) => c.id == _selectedCategoryId)
-        ? _selectedCategoryId
-        : (categories.isNotEmpty ? categories.first.id : '1');
+    final validCategoryId =
+        (_selectedCategoryId != null &&
+            categories.any((c) => c.id == _selectedCategoryId))
+        ? _selectedCategoryId!
+        : (categories.isNotEmpty ? categories.first.id : '');
     final selectedCat = categories
         .where((c) => c.id == validCategoryId)
         .firstOrNull;
+    final detectedCount = _numbersCtrl.text.trim().isEmpty
+        ? 0
+        : CsvNumberParser.extractPhoneNumbers(_numbersCtrl.text).length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -91,297 +133,197 @@ class _CsvUploadWizardScreenState extends State<CsvUploadWizardScreen> {
         PageHeader(
           title: 'CSV Upload Wizard',
           subtitle:
-              'Upload CSV (POST /contacts/import), map backend headers, and run validation before approval.',
+              'Upload structured .csv OR comma-separated numbers-only files via POST /contacts/import.',
           actions: [
-            OutlinedButton.icon(
-              onPressed: () => context.push('/csv-preview'),
-              icon: const Icon(Icons.preview_outlined, size: 18),
-              label: const Text('Go to Validation Preview'),
-            ),
+            if (session != null)
+              OutlinedButton.icon(
+                onPressed: () => context.push('/csv-preview'),
+                icon: const Icon(Icons.preview_outlined, size: 18),
+                label: const Text('Last Validation Preview'),
+              ),
           ],
         ),
-        SaasCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  CircleAvatar(
-                    radius: 14,
-                    backgroundColor: AppColors.primary,
-                    child: Text(
-                      '1',
-                      style: TextStyle(color: Colors.white, fontSize: 12),
-                    ),
-                  ),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Select CSV File & Target Category',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: AppColors.primary.withValues(alpha: 0.4),
-                  ),
-                ),
-                child: Column(
-                  children: [
-                    const Icon(
-                      Icons.cloud_upload_outlined,
-                      size: 40,
-                      color: AppColors.primary,
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Active CSV: ${session?.fileName ?? _selectedSampleFile}',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 14,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Expected headers: hospital_name / organization_name, contact_person, mobile_number, city, contact_type, source, consent_status',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: AppColors.textMuted,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        ElevatedButton.icon(
-                          onPressed: csvState.isUploading
-                              ? null
-                              : () => _pickRealCsv(
-                                  context,
-                                  selectedCat?.name ?? 'Hospitals',
-                                ),
-                          icon: const Icon(Icons.folder_open_rounded, size: 18),
-                          label: Text(
-                            csvState.isUploading
-                                ? 'Uploading...'
-                                : 'Browse .CSV File',
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        for (final file in _sampleFiles)
-                          ChoiceChip(
-                            label: Text(file),
-                            selected: _selectedSampleFile == file,
-                            onSelected: (_) {
-                              setState(() => _selectedSampleFile = file);
-                            },
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 14,
-                runSpacing: 14,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  SizedBox(
-                    width: isMobile ? double.infinity : 280,
-                    child: DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: validCategoryId,
-                      decoration: const InputDecoration(
-                        labelText: 'Assign Category *',
-                      ),
-                      items: [
-                        for (final c in categories)
-                          DropdownMenuItem(value: c.id, child: Text(c.name)),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setState(() => _selectedCategoryId = v);
-                      },
-                    ),
-                  ),
-                  ElevatedButton.icon(
-                    onPressed: () {
-                      context.read<CsvImportCubit>().startSampleSession(
-                        fileName: _selectedSampleFile,
-                        categoryId: validCategoryId,
-                        categoryName: selectedCat?.name ?? 'Hospitals',
-                      );
-                      showAppSnackBar(
-                        context,
-                        'Loaded "$_selectedSampleFile" for column mapping',
-                      );
-                    },
-                    icon: const Icon(Icons.upload_rounded, size: 18),
-                    label: const Text('Load Demo CSV Columns'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        if (session != null)
+        if (catState.isLoading)
+          const LoadingStateWidget(message: 'Loading categories...')
+        else if (categories.isEmpty)
+          EmptyStateWidget(
+            icon: Icons.category_outlined,
+            title: 'No categories available',
+            message: 'Create a category before importing contacts.',
+            actionLabel: 'Open Categories',
+            onAction: () => context.push('/categories'),
+          )
+        else ...[
           SaasCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 14,
-                      backgroundColor: AppColors.primary,
-                      child: Text(
-                        '2',
-                        style: TextStyle(color: Colors.white, fontSize: 12),
-                      ),
-                    ),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'CSV Column Mapping',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Map columns from ${session.fileName} to backend Contact schema.',
-                  style: Theme.of(context).textTheme.bodyMedium,
+                const Text(
+                  'Step 1: Select Target Category & Consent Option',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 14),
-                for (final entry in session.columnMapping.entries)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: isMobile
-                        ? Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Text(
-                                entry.key,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                initialValue:
-                                    _targetFields.contains(entry.value)
-                                    ? entry.value
-                                    : _targetFields.first,
-                                items: [
-                                  for (final f in _targetFields)
-                                    DropdownMenuItem(value: f, child: Text(f)),
-                                ],
-                                onChanged: (v) {
-                                  if (v != null) {
-                                    context
-                                        .read<CsvImportCubit>()
-                                        .updateColumnMapping(entry.key, v);
-                                  }
-                                },
-                              ),
-                            ],
-                          )
-                        : Row(
-                            children: [
-                              Expanded(
-                                flex: 4,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 12,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF8FAFC),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: AppColors.border),
-                                  ),
-                                  child: Text(
-                                    entry.key,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 12),
-                                child: Icon(
-                                  Icons.arrow_forward_rounded,
-                                  color: AppColors.textMuted,
-                                ),
-                              ),
-                              Expanded(
-                                flex: 5,
-                                child: DropdownButtonFormField<String>(
-                                  isExpanded: true,
-                                  initialValue:
-                                      _targetFields.contains(entry.value)
-                                      ? entry.value
-                                      : _targetFields.first,
-                                  items: [
-                                    for (final f in _targetFields)
-                                      DropdownMenuItem(
-                                        value: f,
-                                        child: Text(f),
-                                      ),
-                                  ],
-                                  onChanged: (v) {
-                                    if (v != null) {
-                                      context
-                                          .read<CsvImportCubit>()
-                                          .updateColumnMapping(entry.key, v);
-                                    }
-                                  },
-                                ),
-                              ),
-                            ],
-                          ),
+                SizedBox(
+                  width: isMobile ? double.infinity : 340,
+                  child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: validCategoryId,
+                    decoration: const InputDecoration(
+                      labelText: 'Assign Category *',
+                    ),
+                    items: [
+                      for (final c in categories)
+                        DropdownMenuItem(value: c.id, child: Text(c.name)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _selectedCategoryId = v);
+                    },
                   ),
+                ),
+                const SizedBox(height: 10),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _markConsentApproved,
+                  onChanged: (v) => setState(() => _markConsentApproved = v),
+                  title: const Text(
+                    'Approve Calling Consent for Imported Numbers (Required to Dial)',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'Turn this ON when uploading verified opt-in or test numbers so consent_status is set to "approved". If OFF, contacts stay "pending" and must be approved before creating a campaign.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
                 const SizedBox(height: 16),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: ElevatedButton.icon(
-                    onPressed: () => context.push('/csv-preview'),
-                    icon: const Icon(Icons.fact_check_outlined, size: 18),
-                    label: const Text('Validate & Preview Contacts'),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(22),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppColors.primary.withValues(alpha: 0.4),
+                    ),
                   ),
+                  child: Column(
+                    children: [
+                      const Icon(
+                        Icons.cloud_upload_outlined,
+                        size: 40,
+                        color: AppColors.primary,
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Supports Full CSV OR Numbers-Only CSV (.csv / .txt)',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Comma-separated numbers (e.g. 9876543210, 9876543211) or line-by-line numbers are automatically normalized into backend CSV headers before upload.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textMuted,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      ElevatedButton.icon(
+                        onPressed: csvState.isUploading
+                            ? null
+                            : () => _pickAndUploadCsv(
+                                context,
+                                validCategoryId,
+                                selectedCat?.name ?? '',
+                              ),
+                        icon: const Icon(Icons.folder_open_rounded, size: 18),
+                        label: Text(
+                          csvState.isUploading
+                              ? 'Uploading to Backend...'
+                              : 'Browse & Upload .CSV File',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (csvState.errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.dangerLight,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      csvState.errorMessage!,
+                      style: const TextStyle(color: AppColors.danger),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          SaasCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Or Quick-Paste Comma-Separated Numbers',
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Useful for quick calling tests without building a separate spreadsheet.',
+                  style: TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _numbersCtrl,
+                  maxLines: 3,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: 'Mobile Numbers (comma or newline separated)',
+                    hintText: '9876543210, +919876543211, 9123456789',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    Text(
+                      '$detectedCount unique number(s) detected',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: detectedCount > 0
+                            ? AppColors.success
+                            : AppColors.textMuted,
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: csvState.isUploading || detectedCount == 0
+                          ? null
+                          : () => _uploadPastedNumbers(
+                              context,
+                              validCategoryId,
+                              selectedCat?.name ?? '',
+                            ),
+                      icon: const Icon(Icons.upload_rounded, size: 18),
+                      label: const Text('Upload Pasted Numbers'),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
+        ],
       ],
     );
   }

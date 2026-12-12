@@ -1,170 +1,79 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
 import '../../../utils/api_constants.dart';
 import '../../../utils/api_service.dart';
+import '../../../utils/csv_number_parser.dart';
 import '../../contacts/cubit/contacts_cubit.dart';
 
 class CsvImportState extends Equatable {
   const CsvImportState({
     this.session,
     this.isUploading = false,
+    this.isApproving = false,
     this.errorMessage,
   });
 
   final CsvImportSession? session;
   final bool isUploading;
+  final bool isApproving;
   final String? errorMessage;
 
   CsvImportState copyWith({
     CsvImportSession? session,
     bool? isUploading,
+    bool? isApproving,
     String? errorMessage,
   }) {
     return CsvImportState(
       session: session ?? this.session,
       isUploading: isUploading ?? this.isUploading,
+      isApproving: isApproving ?? this.isApproving,
       errorMessage: errorMessage,
     );
   }
 
   @override
-  List<Object?> get props => [session, isUploading, errorMessage];
+  List<Object?> get props => [session, isUploading, isApproving, errorMessage];
 }
 
 class CsvImportCubit extends Cubit<CsvImportState> {
   CsvImportCubit(this._api, this._contactsCubit)
-    : super(
-        CsvImportState(
-          session: _buildSampleSession(
-            fileName: 'hospital_contacts_pune_batch.csv',
-            categoryId: '1',
-            categoryName: 'Hospitals',
-          ),
-        ),
-      );
+    : super(const CsvImportState());
 
   final ApiService _api;
   final ContactsCubit _contactsCubit;
 
-  static CsvImportSession _buildSampleSession({
-    required String fileName,
-    required String categoryId,
-    required String categoryName,
-    String importId = 'demo_import_1',
-  }) {
-    return CsvImportSession(
-      importId: importId,
-      fileName: fileName,
-      categoryId: categoryId,
-      categoryName: categoryName,
-      columnMapping: const {
-        'hospital_name': 'organization_name',
-        'contact_person': 'contact_person',
-        'mobile_number': 'mobile_number',
-        'city': 'city',
-        'contact_type': 'contact_type',
-        'source': 'source',
-        'consent_status': 'consent_status',
-      },
-      isApproved: false,
-      rows: const [
-        CsvPreviewRow(
-          rowNumber: 1,
-          organizationName: 'Arogya Seva Hospital',
-          contactPerson: 'Dr. Milind Joshi',
-          mobileNumber: '+919822445511',
-          city: 'Pune',
-          contactType: 'Hospital Owner',
-          source: 'Website Form',
-          consentStatus: ConsentStatus.approved,
-          consentProof: 'WEB-2026-991',
-          validationState: CsvRowValidationState.valid,
-          reason: 'Valid & Consent Verified',
-        ),
-        CsvPreviewRow(
-          rowNumber: 2,
-          organizationName: 'LifeLine Diagnostics',
-          contactPerson: 'Dr. Kavita Rao',
-          mobileNumber: '+919823556622',
-          city: 'Pune',
-          contactType: 'Director',
-          source: 'Partner Portal',
-          consentStatus: ConsentStatus.approved,
-          consentProof: 'PRT-2026-412',
-          validationState: CsvRowValidationState.valid,
-          reason: 'Valid & Consent Verified',
-        ),
-        CsvPreviewRow(
-          rowNumber: 3,
-          organizationName: 'Sahyadri Care Hospital',
-          contactPerson: 'Dr. Rohan Deshmukh',
-          mobileNumber: '+919822011223',
-          city: 'Pune',
-          contactType: 'Hospital Owner',
-          source: 'Website Form',
-          consentStatus: ConsentStatus.approved,
-          consentProof: 'FORM-RBS-8821',
-          validationState: CsvRowValidationState.duplicate,
-          reason: 'Duplicate mobile already in Contacts',
-        ),
-        CsvPreviewRow(
-          rowNumber: 4,
-          organizationName: 'City Ortho Clinic',
-          contactPerson: 'Dr. Nitin Kulkarni',
-          mobileNumber: '98220-INVALID',
-          city: 'Nashik',
-          contactType: 'Clinic Head',
-          source: 'Field Sheet',
-          consentStatus: ConsentStatus.approved,
-          consentProof: 'FLD-102',
-          validationState: CsvRowValidationState.invalidPhone,
-          reason: 'Invalid E.164 mobile number format',
-        ),
-        CsvPreviewRow(
-          rowNumber: 5,
-          organizationName: 'Kokan Highway Clinic',
-          contactPerson: 'Suresh Parab',
-          mobileNumber: '+919422077889',
-          city: 'Kolhapur',
-          contactType: 'Owner',
-          source: 'Manual List',
-          consentStatus: ConsentStatus.revoked,
-          consentProof: 'OPT-OUT-IVR9',
-          validationState: CsvRowValidationState.dndBlocked,
-          reason: 'Blocked: In DND / Suppression List',
-        ),
-        CsvPreviewRow(
-          rowNumber: 6,
-          organizationName: 'Apex Medical Centre',
-          contactPerson: 'Dr. Sunil Pawar',
-          mobileNumber: '+919850778899',
-          city: 'Satara',
-          contactType: 'Administrator',
-          source: 'Directory',
-          consentStatus: ConsentStatus.pending,
-          consentProof: 'NO-PROOF',
-          validationState: CsvRowValidationState.missingConsent,
-          reason: 'Ineligible: Verified consent required',
-        ),
-      ],
-    );
-  }
-
-  Future<void> uploadCsvMultipart({
+  Future<String?> uploadCsvMultipart({
     required Uint8List bytes,
     required String fileName,
     required String categoryId,
     required String categoryName,
+    bool markConsentApproved = false,
   }) async {
     emit(state.copyWith(isUploading: true, errorMessage: null));
     try {
+      final prepared = CsvNumberParser.prepareCsvBytes(
+        bytes,
+        fileName: fileName,
+        markConsentApproved: markConsentApproved,
+      );
+      if (prepared.detectedNumbersOnly && prepared.extractedCount == 0) {
+        emit(
+          state.copyWith(
+            isUploading: false,
+            errorMessage: 'No valid mobile numbers found in the uploaded file.',
+          ),
+        );
+        return 'No valid mobile numbers found in the uploaded file.';
+      }
       final data = await _api.uploadMultipart(
         ApiConstants.contactsImport,
         fileField: 'file',
-        bytes: bytes,
-        filename: fileName,
+        bytes: prepared.bytes,
+        filename: prepared.normalizedFileName,
         fields: {'category_id': categoryId},
       );
       if (data is Map<String, dynamic>) {
@@ -192,7 +101,6 @@ class CsvImportCubit extends Cubit<CsvImportState> {
               consentStatus: ConsentStatus.fromApi(
                 m['consent_status']?.toString(),
               ),
-              consentProof: (m['consent_proof'] ?? 'CSV-VERIFIED').toString(),
               validationState: CsvRowValidationState.valid,
               reason: 'Valid & Eligible',
             ),
@@ -217,14 +125,7 @@ class CsvImportCubit extends Cubit<CsvImportState> {
               consentStatus: ConsentStatus.fromApi(
                 row['consent_status']?.toString(),
               ),
-              consentProof: 'N/A',
-              validationState: reason.toLowerCase().contains('dnd')
-                  ? CsvRowValidationState.dndBlocked
-                  : reason.toLowerCase().contains('dup')
-                  ? CsvRowValidationState.duplicate
-                  : reason.toLowerCase().contains('consent')
-                  ? CsvRowValidationState.missingConsent
-                  : CsvRowValidationState.invalidPhone,
+              validationState: CsvRowValidationState.invalid,
               reason: reason,
             ),
           );
@@ -234,96 +135,83 @@ class CsvImportCubit extends Cubit<CsvImportState> {
           CsvImportState(
             isUploading: false,
             session: CsvImportSession(
-              importId: (importRecord['id'] ?? '1').toString(),
+              importId: (importRecord['id'] ?? '').toString(),
               fileName: fileName,
               categoryId: categoryId,
               categoryName: categoryName,
-              columnMapping: state.session?.columnMapping ?? const {},
+              totalRows:
+                  (preview['totalRows'] as num?)?.toInt() ?? parsedRows.length,
+              validCount:
+                  (preview['validCount'] as num?)?.toInt() ?? validList.length,
+              invalidCount:
+                  (preview['invalidCount'] as num?)?.toInt() ??
+                  invalidList.length,
               rows: parsedRows,
               isApproved: false,
             ),
           ),
         );
-        return;
+        return null;
       }
-    } catch (_) {}
-
-    emit(
-      CsvImportState(
-        isUploading: false,
-        session: _buildSampleSession(
-          fileName: fileName,
-          categoryId: categoryId,
-          categoryName: categoryName,
+      emit(
+        state.copyWith(
+          isUploading: false,
+          errorMessage: 'Unexpected response from CSV import API',
         ),
-      ),
-    );
+      );
+      return 'Unexpected response from CSV import API';
+    } on ApiException catch (e) {
+      emit(state.copyWith(isUploading: false, errorMessage: e.message));
+      return e.message;
+    } catch (e) {
+      emit(state.copyWith(isUploading: false, errorMessage: e.toString()));
+      return e.toString();
+    }
   }
 
-  void startSampleSession({
-    required String fileName,
-    required String categoryId,
-    required String categoryName,
-  }) {
-    emit(
-      CsvImportState(
-        session: _buildSampleSession(
-          fileName: fileName,
-          categoryId: categoryId,
-          categoryName: categoryName,
-        ),
-      ),
-    );
-  }
-
-  void updateColumnMapping(String csvColumn, String targetField) {
+  Future<(int?, String?)> approveAndImportValidRows() async {
     final current = state.session;
-    if (current == null) return;
-    final nextMap = Map<String, String>.from(current.columnMapping);
-    nextMap[csvColumn] = targetField;
-    emit(state.copyWith(session: current.copyWith(columnMapping: nextMap)));
-  }
-
-  Future<int> approveAndImportValidRows() async {
-    final current = state.session;
-    if (current == null || current.isApproved) return 0;
-
+    if (current == null || current.isApproved) return (0, null);
+    emit(state.copyWith(isApproving: true, errorMessage: null));
     try {
       final data = await _api.post(
         ApiConstants.contactsImportApprove(current.importId),
       );
       if (data is Map<String, dynamic>) {
         final imported = (data['importedCount'] as num?)?.toInt() ?? 0;
-        emit(state.copyWith(session: current.copyWith(isApproved: true)));
+        emit(
+          state.copyWith(
+            isApproving: false,
+            session: current.copyWith(isApproved: true),
+          ),
+        );
         await _contactsCubit.loadContacts();
-        return imported;
+        return (imported, null);
       }
-    } catch (_) {}
+      emit(state.copyWith(isApproving: false));
+      return (0, 'Unexpected approval response');
+    } on ApiException catch (e) {
+      emit(state.copyWith(isApproving: false, errorMessage: e.message));
+      return (null, e.message);
+    } catch (e) {
+      emit(state.copyWith(isApproving: false, errorMessage: e.toString()));
+      return (null, e.toString());
+    }
+  }
 
-    final validRows = current.rows
-        .where((r) => r.validationState == CsvRowValidationState.valid)
-        .toList();
-    final newContacts = [
-      for (var i = 0; i < validRows.length; i++)
-        ContactModel(
-          id: 'imp_${DateTime.now().millisecondsSinceEpoch}_$i',
-          organizationName: validRows[i].organizationName,
-          contactPerson: validRows[i].contactPerson,
-          mobileNumber: validRows[i].mobileNumber,
-          city: validRows[i].city,
-          categoryId: current.categoryId,
-          categoryName: current.categoryName,
-          contactType: validRows[i].contactType,
-          source: validRows[i].source,
-          consentStatus: validRows[i].consentStatus,
-          consentDate: '2026-12-08',
-          consentProof: validRows[i].consentProof,
-          isDnd: false,
-          isSuppressed: false,
-        ),
-    ];
-    _contactsCubit.addImportedContacts(newContacts);
-    emit(state.copyWith(session: current.copyWith(isApproved: true)));
-    return newContacts.length;
+  Future<String?> uploadRawNumbersText({
+    required String rawNumbersText,
+    required String categoryId,
+    required String categoryName,
+    bool markConsentApproved = false,
+  }) {
+    final bytes = Uint8List.fromList(utf8.encode(rawNumbersText));
+    return uploadCsvMultipart(
+      bytes: bytes,
+      fileName: 'pasted_numbers.csv',
+      categoryId: categoryId,
+      categoryName: categoryName,
+      markConsentApproved: markConsentApproved,
+    );
   }
 }

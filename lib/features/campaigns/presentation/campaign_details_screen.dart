@@ -7,6 +7,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/saas_card.dart';
+import '../../dashboard/cubit/dashboard_cubit.dart';
 import '../../live_monitoring/cubit/calling_monitor_cubit.dart';
 import '../cubit/campaigns_cubit.dart';
 
@@ -27,9 +28,15 @@ class _CampaignDetailsScreenState extends State<CampaignDetailsScreen> {
     super.initState();
     Future.microtask(() async {
       if (!mounted) return;
-      final data = await context.read<CampaignsCubit>().fetchAnalytics(
-        widget.campaignId,
+      final campaignsCubit = context.read<CampaignsCubit>();
+      if (campaignsCubit.state.items.isEmpty) {
+        await campaignsCubit.loadCampaigns();
+      }
+      if (!mounted) return;
+      context.read<CallingMonitorCubit>().loadCalls(
+        campaignId: widget.campaignId,
       );
+      final data = await campaignsCubit.fetchAnalytics(widget.campaignId);
       if (mounted && data != null) {
         setState(() => _analytics = data);
       }
@@ -39,6 +46,7 @@ class _CampaignDetailsScreenState extends State<CampaignDetailsScreen> {
   @override
   Widget build(BuildContext context) {
     final campaigns = context.watch<CampaignsCubit>().state.items;
+    final health = context.watch<DashboardCubit>().state.health;
     final calls = context
         .watch<CallingMonitorCubit>()
         .state
@@ -82,25 +90,32 @@ class _CampaignDetailsScreenState extends State<CampaignDetailsScreen> {
             ),
             OutlinedButton.icon(
               onPressed: () async {
-                final msg = await context
+                final (valid, msg) = await context
                     .read<CampaignsCubit>()
                     .validateCampaign(campaign.id);
-                if (context.mounted) showAppSnackBar(context, msg);
+                if (context.mounted) {
+                  showAppSnackBar(context, msg, isError: !valid);
+                }
               },
               icon: const Icon(Icons.fact_check_outlined, size: 17),
               label: const Text('Validate'),
             ),
-            if (campaign.status == CampaignStatus.running)
+            if (campaign.status == CampaignStatus.running ||
+                campaign.status == CampaignStatus.queued)
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.warning,
                 ),
                 onPressed: () async {
-                  await context.read<CampaignsCubit>().pauseCampaign(
-                    campaign.id,
-                  );
+                  final err = await context
+                      .read<CampaignsCubit>()
+                      .pauseCampaign(campaign.id);
                   if (context.mounted) {
-                    showAppSnackBar(context, 'Campaign paused');
+                    showAppSnackBar(
+                      context,
+                      err ?? 'Campaign paused',
+                      isError: err != null,
+                    );
                   }
                 },
                 icon: const Icon(Icons.pause_rounded, size: 18),
@@ -112,11 +127,15 @@ class _CampaignDetailsScreenState extends State<CampaignDetailsScreen> {
                   backgroundColor: AppColors.success,
                 ),
                 onPressed: () async {
-                  await context.read<CampaignsCubit>().resumeCampaign(
-                    campaign.id,
-                  );
+                  final err = await context
+                      .read<CampaignsCubit>()
+                      .resumeCampaign(campaign.id);
                   if (context.mounted) {
-                    showAppSnackBar(context, 'Campaign resumed');
+                    showAppSnackBar(
+                      context,
+                      err ?? 'Campaign resumed',
+                      isError: err != null,
+                    );
                   }
                 },
                 icon: const Icon(Icons.play_arrow_rounded, size: 18),
@@ -128,18 +147,81 @@ class _CampaignDetailsScreenState extends State<CampaignDetailsScreen> {
                   backgroundColor: AppColors.success,
                 ),
                 onPressed: () async {
-                  await context.read<CampaignsCubit>().startCampaign(
-                    campaign.id,
-                  );
-                  if (context.mounted) {
-                    showAppSnackBar(context, 'Campaign started');
+                  final cubit = context.read<CampaignsCubit>();
+                  if (!campaign.complianceApproved) {
+                    final (valid, msg) = await cubit.validateCampaign(
+                      campaign.id,
+                    );
+                    if (!context.mounted) return;
+                    if (!valid) {
+                      showAppSnackBar(context, msg, isError: true);
+                      return;
+                    }
                   }
+                  final err = await cubit.startCampaign(campaign.id);
+                  if (!context.mounted) return;
+                  if (err != null) {
+                    showAppSnackBar(context, err, isError: true);
+                    return;
+                  }
+                  context.read<CallingMonitorCubit>().loadCalls(
+                    campaignId: campaign.id,
+                  );
+                  showAppSnackBar(
+                    context,
+                    'Campaign validated & started! Queueing calls...',
+                  );
                 },
                 icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                label: const Text('Start Campaign'),
+                label: Text(
+                  campaign.complianceApproved
+                      ? 'Start Campaign'
+                      : 'Validate & Start Calling',
+                ),
               ),
+            OutlinedButton.icon(
+              onPressed: () => context.push('/live-monitor'),
+              icon: const Icon(Icons.sensors_rounded, size: 17),
+              label: const Text('Live Monitor'),
+            ),
           ],
         ),
+        SaasCard(
+          color: health.providerMode == 'live'
+              ? AppColors.successLight
+              : AppColors.warningLight,
+          borderColor:
+              (health.providerMode == 'live'
+                      ? AppColors.success
+                      : AppColors.warning)
+                  .withValues(alpha: 0.35),
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              Icon(
+                health.providerMode == 'live'
+                    ? Icons.phone_in_talk_rounded
+                    : Icons.science_outlined,
+                color: health.providerMode == 'live'
+                    ? AppColors.success
+                    : AppColors.warning,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  health.providerMode == 'live'
+                      ? 'Backend Telephony Mode: LIVE — Starting this campaign dispatches calls via the configured Cloud Telephony provider.'
+                      : 'Backend Telephony Mode: MOCK (COMMUNICATION_PROVIDER_MODE=mock) — Queue workers simulate call attempts & IVR events without placing real PSTN calls until live provider credentials are enabled on backend.',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
         LayoutBuilder(
           builder: (context, constraints) {
             const spacing = 14.0;
@@ -156,7 +238,7 @@ class _CampaignDetailsScreenState extends State<CampaignDetailsScreen> {
               KpiStatCard(
                 title: 'Eligible Recipients',
                 value: '$totalRec',
-                subtitle: 'Out of ${campaign.totalContacts} total uploaded',
+                subtitle: 'Out of ${campaign.totalContacts} total',
                 icon: Icons.people_outline,
                 accentColor: AppColors.primary,
               ),
@@ -232,7 +314,6 @@ class _CampaignDetailsScreenState extends State<CampaignDetailsScreen> {
                 spacing: 24,
                 runSpacing: 10,
                 children: [
-                  _DetailKv('Contact List', campaign.contactListLabel),
                   _DetailKv('Voice Asset', campaign.voiceTitle),
                   _DetailKv('IVR Flow', campaign.ivrFlowName),
                   _DetailKv(

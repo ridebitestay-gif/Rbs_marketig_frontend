@@ -8,8 +8,6 @@ import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
-import '../../audit_logs/cubit/audit_logs_cubit.dart';
-import '../../auth/cubit/auth_cubit.dart';
 import '../cubit/csv_import_cubit.dart';
 
 class CsvPreviewValidationScreen extends StatefulWidget {
@@ -26,13 +24,14 @@ class _CsvPreviewValidationScreenState
 
   @override
   Widget build(BuildContext context) {
-    final session = context.watch<CsvImportCubit>().state.session;
+    final csvState = context.watch<CsvImportCubit>().state;
+    final session = csvState.session;
 
     if (session == null) {
       return EmptyStateWidget(
         icon: Icons.upload_file_outlined,
-        title: 'No CSV file loaded',
-        message: 'Start by selecting a CSV file in the CSV Upload Wizard.',
+        title: 'No CSV upload session',
+        message: 'Select and upload a .csv file in the CSV Upload Wizard.',
         actionLabel: 'Open CSV Wizard',
         onAction: () => context.push('/csv-import'),
       );
@@ -41,16 +40,16 @@ class _CsvPreviewValidationScreenState
     final rows = session.rows.where((r) {
       return switch (_filter) {
         'VALID' => r.validationState == CsvRowValidationState.valid,
-        'ISSUES' => r.validationState != CsvRowValidationState.valid,
+        'ISSUES' => r.validationState == CsvRowValidationState.invalid,
         _ => true,
       };
     }).toList();
 
     final cols = Responsive.gridColumns(
       context,
-      mobile: 2,
+      mobile: 1,
       tablet: 3,
-      desktop: 5,
+      desktop: 3,
     );
 
     return Column(
@@ -59,49 +58,48 @@ class _CsvPreviewValidationScreenState
         PageHeader(
           title: 'CSV Preview & Validation',
           subtitle:
-              '${session.fileName} • Category: ${session.categoryName} • POST /contacts/import/:id/approve',
+              '${session.fileName} • Category: ${session.categoryName} • POST /contacts/import/${session.importId}/approve',
           actions: [
             OutlinedButton.icon(
               onPressed: () => context.pop(),
               icon: const Icon(Icons.arrow_back, size: 17),
-              label: const Text('Back to Mapping'),
+              label: const Text('Back'),
             ),
             ElevatedButton.icon(
-              onPressed: session.isApproved || session.validCount == 0
+              onPressed:
+                  session.isApproved ||
+                      session.validCount == 0 ||
+                      csvState.isApproving
                   ? null
                   : () async {
                       final ok = await showConfirmDialog(
                         context,
                         title: 'Approve & Import Valid Contacts',
                         message:
-                            'Import ${session.validCount} verified contacts into ${session.categoryName}?',
+                            'Import ${session.validCount} validated contacts into ${session.categoryName}?',
                         confirmLabel: 'Approve & Import',
                       );
                       if (ok && context.mounted) {
-                        final count = await context
+                        final (count, err) = await context
                             .read<CsvImportCubit>()
                             .approveAndImportValidRows();
                         if (!context.mounted) return;
-                        final auth = context.read<AuthCubit>().state;
-                        context.read<AuditLogsCubit>().logLocal(
-                          actorName: auth.userName,
-                          actorRole: auth.role.apiValue,
-                          module: 'contacts_import',
-                          action:
-                              'POST /contacts/import/${session.importId}/approve',
-                          details:
-                              'Approved & imported $count verified contacts',
-                        );
-                        showAppSnackBar(
-                          context,
-                          'Approved and imported $count verified contacts!',
-                        );
+                        if (err != null) {
+                          showAppSnackBar(context, err, isError: true);
+                        } else {
+                          showAppSnackBar(
+                            context,
+                            'Approved and imported $count verified contacts!',
+                          );
+                        }
                       }
                     },
               icon: const Icon(Icons.check_circle_outline, size: 18),
               label: Text(
                 session.isApproved
                     ? 'Imported (${session.validCount})'
+                    : csvState.isApproving
+                    ? 'Approving...'
                     : 'Approve & Import (${session.validCount})',
               ),
             ),
@@ -112,27 +110,9 @@ class _CsvPreviewValidationScreenState
             const spacing = 12.0;
             final w = (constraints.maxWidth - spacing * (cols - 1)) / cols;
             final stats = [
-              _MiniStat(
-                'Valid & Eligible',
-                session.validCount,
-                AppColors.success,
-              ),
-              _MiniStat(
-                'Duplicates',
-                session.duplicateCount,
-                AppColors.warning,
-              ),
-              _MiniStat(
-                'Invalid Phone',
-                session.invalidCount,
-                AppColors.danger,
-              ),
-              _MiniStat('DND / Opt-out', session.dndCount, AppColors.danger),
-              _MiniStat(
-                'No Consent',
-                session.missingConsentCount,
-                AppColors.purple,
-              ),
+              _MiniStat('Total Rows', session.totalRows, AppColors.primary),
+              _MiniStat('Valid Rows', session.validCount, AppColors.success),
+              _MiniStat('Invalid Rows', session.invalidCount, AppColors.danger),
             ];
             return Wrap(
               spacing: spacing,
@@ -172,6 +152,44 @@ class _CsvPreviewValidationScreenState
           },
         ),
         const SizedBox(height: 14),
+        if (session.isApproved) ...[
+          SaasCard(
+            color: AppColors.successLight,
+            borderColor: AppColors.success.withValues(alpha: 0.35),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 10,
+              children: [
+                const Text(
+                  'Contacts approved & saved! Next: Upload Voice Recording, link IVR Flow, and Create Campaign.',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => context.push('/voice-library'),
+                      icon: const Icon(Icons.graphic_eq_rounded, size: 17),
+                      label: const Text('Voice Library'),
+                    ),
+                    ElevatedButton.icon(
+                      onPressed: () => context.push('/campaigns/create'),
+                      icon: const Icon(Icons.campaign_rounded, size: 17),
+                      label: const Text('Create Campaign'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
         SaasCard(
           padding: const EdgeInsets.all(12),
           child: Wrap(
@@ -184,14 +202,12 @@ class _CsvPreviewValidationScreenState
                 onSelected: (_) => setState(() => _filter = 'ALL'),
               ),
               ChoiceChip(
-                label: Text('Valid Only (${session.validCount})'),
+                label: Text('Valid (${session.validCount})'),
                 selected: _filter == 'VALID',
                 onSelected: (_) => setState(() => _filter = 'VALID'),
               ),
               ChoiceChip(
-                label: Text(
-                  'Blocked / Invalid (${session.rows.length - session.validCount})',
-                ),
+                label: Text('Invalid (${session.invalidCount})'),
                 selected: _filter == 'ISSUES',
                 onSelected: (_) => setState(() => _filter = 'ISSUES'),
               ),
@@ -206,7 +222,7 @@ class _CsvPreviewValidationScreenState
             DataColumn(label: Text('#')),
             DataColumn(label: Text('Organization & Person')),
             DataColumn(label: Text('Mobile')),
-            DataColumn(label: Text('Consent Proof')),
+            DataColumn(label: Text('Consent')),
             DataColumn(label: Text('Validation Result')),
           ],
           rowBuilder: (r) => DataRow(
@@ -232,7 +248,7 @@ class _CsvPreviewValidationScreenState
                 ),
               ),
               DataCell(Text(r.mobileNumber)),
-              DataCell(Text(r.consentProof)),
+              DataCell(Text(r.consentStatus.apiValue)),
               DataCell(_stateBadge(r)),
             ],
           ),
@@ -272,16 +288,13 @@ class _CsvPreviewValidationScreenState
   }
 
   Widget _stateBadge(CsvPreviewRow r) {
-    final (color, label) = switch (r.validationState) {
-      CsvRowValidationState.valid => (AppColors.success, 'VALID'),
-      CsvRowValidationState.duplicate => (AppColors.warning, 'DUPLICATE'),
-      CsvRowValidationState.invalidPhone => (AppColors.danger, 'INVALID PHONE'),
-      CsvRowValidationState.dndBlocked => (AppColors.danger, 'DND BLOCKED'),
-      CsvRowValidationState.missingConsent => (AppColors.purple, 'NO CONSENT'),
-    };
+    final isValid = r.validationState == CsvRowValidationState.valid;
     return Tooltip(
       message: r.reason,
-      child: StatusBadge(label: label, color: color),
+      child: StatusBadge(
+        label: isValid ? 'VALID' : 'INVALID',
+        color: isValid ? AppColors.success : AppColors.danger,
+      ),
     );
   }
 }

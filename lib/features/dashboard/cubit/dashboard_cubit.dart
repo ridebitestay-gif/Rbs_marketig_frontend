@@ -5,20 +5,30 @@ import '../../../utils/api_constants.dart';
 import '../../../utils/api_service.dart';
 
 class DashboardState extends Equatable {
-  const DashboardState({required this.health, required this.isLoading});
+  const DashboardState({
+    required this.health,
+    required this.isLoading,
+    this.errorMessage,
+  });
 
   final HealthStatusModel health;
   final bool isLoading;
+  final String? errorMessage;
 
-  DashboardState copyWith({HealthStatusModel? health, bool? isLoading}) {
+  DashboardState copyWith({
+    HealthStatusModel? health,
+    bool? isLoading,
+    String? errorMessage,
+  }) {
     return DashboardState(
       health: health ?? this.health,
       isLoading: isLoading ?? this.isLoading,
+      errorMessage: errorMessage,
     );
   }
 
   @override
-  List<Object?> get props => [health, isLoading];
+  List<Object?> get props => [health, isLoading, errorMessage];
 }
 
 class DashboardCubit extends Cubit<DashboardState> {
@@ -28,9 +38,9 @@ class DashboardCubit extends Cubit<DashboardState> {
           isLoading: false,
           health: HealthStatusModel(
             service: 'rbs-marketing-backend',
-            environment: 'local-sandbox',
+            environment: 'checking',
             providerMode: ApiConstants.providerMode,
-            database: 'offline (mock fallback)',
+            database: 'checking...',
             uptimeSeconds: 0,
             isBackendReachable: false,
           ),
@@ -40,7 +50,7 @@ class DashboardCubit extends Cubit<DashboardState> {
   final ApiService _api;
 
   Future<void> checkHealth() async {
-    emit(state.copyWith(isLoading: true));
+    emit(state.copyWith(isLoading: true, errorMessage: null));
     try {
       final data = await _api.get(ApiConstants.health);
       if (data is Map<String, dynamic>) {
@@ -52,19 +62,42 @@ class DashboardCubit extends Cubit<DashboardState> {
         );
         return;
       }
-    } catch (_) {}
-    emit(
-      state.copyWith(
-        isLoading: false,
-        health: const HealthStatusModel(
-          service: 'rbs-marketing-backend',
-          environment: 'local-sandbox',
-          providerMode: ApiConstants.providerMode,
-          database: 'offline (mock fallback)',
-          uptimeSeconds: 0,
-          isBackendReachable: false,
+      emit(
+        state.copyWith(
+          isLoading: false,
+          errorMessage: 'Unexpected health payload',
         ),
-      ),
-    );
+      );
+    } on ApiException catch (e) {
+      emit(
+        DashboardState(
+          isLoading: false,
+          errorMessage: e.message,
+          health: const HealthStatusModel(
+            service: 'rbs-marketing-backend',
+            environment: 'unreachable',
+            providerMode: ApiConstants.providerMode,
+            database: 'disconnected',
+            uptimeSeconds: 0,
+            isBackendReachable: false,
+          ),
+        ),
+      );
+    } catch (e) {
+      emit(
+        DashboardState(
+          isLoading: false,
+          errorMessage: e.toString(),
+          health: const HealthStatusModel(
+            service: 'rbs-marketing-backend',
+            environment: 'unreachable',
+            providerMode: ApiConstants.providerMode,
+            database: 'disconnected',
+            uptimeSeconds: 0,
+            isBackendReachable: false,
+          ),
+        ),
+      );
+    }
   }
 }

@@ -1,7 +1,6 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
-import '../../../core/state/demo_seed_data.dart';
 import '../../../utils/api_constants.dart';
 import '../../../utils/api_service.dart';
 
@@ -9,39 +8,37 @@ class CampaignsState extends Equatable {
   const CampaignsState({
     required this.items,
     required this.isLoading,
-    this.lastValidationMessage,
+    this.errorMessage,
   });
 
   final List<CampaignModel> items;
   final bool isLoading;
-  final String? lastValidationMessage;
+  final String? errorMessage;
 
   CampaignsState copyWith({
     List<CampaignModel>? items,
     bool? isLoading,
-    String? lastValidationMessage,
+    String? errorMessage,
   }) {
     return CampaignsState(
       items: items ?? this.items,
       isLoading: isLoading ?? this.isLoading,
-      lastValidationMessage: lastValidationMessage,
+      errorMessage: errorMessage,
     );
   }
 
   @override
-  List<Object?> get props => [items, isLoading, lastValidationMessage];
+  List<Object?> get props => [items, isLoading, errorMessage];
 }
 
 class CampaignsCubit extends Cubit<CampaignsState> {
   CampaignsCubit(this._api)
-    : super(
-        const CampaignsState(items: DemoSeedData.campaigns, isLoading: false),
-      );
+    : super(const CampaignsState(items: [], isLoading: false));
 
   final ApiService _api;
 
-  Future<void> loadCampaigns({int page = 1, int limit = 20}) async {
-    emit(state.copyWith(isLoading: true));
+  Future<void> loadCampaigns({int page = 1, int limit = 50}) async {
+    emit(state.copyWith(isLoading: true, errorMessage: null));
     try {
       final data = await _api.get(
         ApiConstants.campaigns,
@@ -49,19 +46,19 @@ class CampaignsCubit extends Cubit<CampaignsState> {
       );
       final raw = data is Map<String, dynamic>
           ? (data['items'] as List<dynamic>? ?? [])
-          : <dynamic>[];
-      if (raw.isNotEmpty) {
-        final parsed = raw
-            .map((e) => CampaignModel.fromJson(e as Map<String, dynamic>))
-            .toList();
-        emit(CampaignsState(items: parsed, isLoading: false));
-        return;
-      }
-    } catch (_) {}
-    emit(state.copyWith(isLoading: false));
+          : (data is List ? data : <dynamic>[]);
+      final parsed = raw
+          .map((e) => CampaignModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+      emit(CampaignsState(items: parsed, isLoading: false));
+    } on ApiException catch (e) {
+      emit(state.copyWith(isLoading: false, errorMessage: e.message));
+    } catch (e) {
+      emit(state.copyWith(isLoading: false, errorMessage: e.toString()));
+    }
   }
 
-  Future<CampaignModel> createCampaign(
+  Future<(CampaignModel?, String?)> createCampaign(
     CampaignModel campaign, {
     required List<int> contactIds,
   }) async {
@@ -73,58 +70,78 @@ class CampaignsCubit extends Cubit<CampaignsState> {
       if (data is Map<String, dynamic>) {
         final created = CampaignModel.fromJson(data);
         emit(state.copyWith(items: [created, ...state.items]));
-        return created;
+        return (created, null);
       }
-    } catch (_) {}
-    emit(state.copyWith(items: [campaign, ...state.items]));
-    return campaign;
+      await loadCampaigns();
+      return (null, null);
+    } on ApiException catch (e) {
+      return (null, e.message);
+    } catch (e) {
+      return (null, e.toString());
+    }
   }
 
-  Future<String> validateCampaign(String id) async {
+  Future<(bool, String)> validateCampaign(String id) async {
     try {
       final data = await _api.post(ApiConstants.campaignValidate(id));
       if (data is Map<String, dynamic>) {
         final valid = data['valid'] == true;
         final eligible = data['eligibleCount'] ?? 0;
         final skipped = data['skippedCount'] ?? 0;
+        final errors = (data['errors'] as List<dynamic>?) ?? const [];
         if (valid) {
-          _updateCampaignStatusLocal(
-            id,
-            status: CampaignStatus.approved,
-            complianceStatus: ComplianceStatus.approved,
-          );
+          await loadCampaigns();
+          return (true, 'Validated! Eligible=$eligible, Skipped=$skipped');
         }
-        return 'Validation: valid=$valid • Eligible=$eligible • Skipped=$skipped';
+        return (
+          false,
+          errors.isNotEmpty
+              ? errors.join(', ')
+              : 'Validation failed (Eligible=$eligible, Skipped=$skipped)',
+        );
       }
-    } catch (_) {}
-
-    _updateCampaignStatusLocal(
-      id,
-      status: CampaignStatus.approved,
-      complianceStatus: ComplianceStatus.approved,
-    );
-    return 'Mock Validation Passed: Voice, IVR & Compliance Verified';
+      return (false, 'Unexpected validation response');
+    } on ApiException catch (e) {
+      return (false, e.message);
+    } catch (e) {
+      return (false, e.toString());
+    }
   }
 
-  Future<void> startCampaign(String id) async {
+  Future<String?> startCampaign(String id) async {
     try {
       await _api.post(ApiConstants.campaignStart(id));
-    } catch (_) {}
-    _updateCampaignStatusLocal(id, status: CampaignStatus.running);
+      await loadCampaigns();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 
-  Future<void> pauseCampaign(String id) async {
+  Future<String?> pauseCampaign(String id) async {
     try {
       await _api.post(ApiConstants.campaignPause(id));
-    } catch (_) {}
-    _updateCampaignStatusLocal(id, status: CampaignStatus.paused);
+      await loadCampaigns();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 
-  Future<void> resumeCampaign(String id) async {
+  Future<String?> resumeCampaign(String id) async {
     try {
       await _api.post(ApiConstants.campaignResume(id));
-    } catch (_) {}
-    _updateCampaignStatusLocal(id, status: CampaignStatus.running);
+      await loadCampaigns();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 
   Future<Map<String, dynamic>?> fetchAnalytics(String id) async {
@@ -133,65 +150,5 @@ class CampaignsCubit extends Cubit<CampaignsState> {
       if (data is Map<String, dynamic>) return data;
     } catch (_) {}
     return null;
-  }
-
-  void updateSchedule({
-    required String id,
-    required String startDate,
-    required String endDate,
-    required String windowStartTime,
-    required String windowEndTime,
-    required int maxConcurrentCalls,
-    required int callsPerSecond,
-    required int maxAttempts,
-    required int retryIntervalMinutes,
-    required List<String> allowedDays,
-  }) {
-    emit(
-      state.copyWith(
-        items: [
-          for (final c in state.items)
-            if (c.id == id)
-              c.copyWith(
-                startDate: startDate,
-                endDate: endDate,
-                windowStartTime: windowStartTime,
-                windowEndTime: windowEndTime,
-                maxConcurrentCalls: maxConcurrentCalls,
-                callsPerSecond: callsPerSecond,
-                maxAttempts: maxAttempts,
-                retryIntervalMinutes: retryIntervalMinutes,
-                allowedDays: allowedDays,
-              )
-            else
-              c,
-        ],
-      ),
-    );
-  }
-
-  void deleteCampaign(String id) {
-    emit(state.copyWith(items: state.items.where((c) => c.id != id).toList()));
-  }
-
-  void _updateCampaignStatusLocal(
-    String id, {
-    required CampaignStatus status,
-    ComplianceStatus? complianceStatus,
-  }) {
-    emit(
-      state.copyWith(
-        items: [
-          for (final c in state.items)
-            if (c.id == id)
-              c.copyWith(
-                status: status,
-                complianceStatus: complianceStatus ?? c.complianceStatus,
-              )
-            else
-              c,
-        ],
-      ),
-    );
   }
 }

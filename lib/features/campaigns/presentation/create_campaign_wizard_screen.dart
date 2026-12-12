@@ -6,8 +6,10 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
 import '../../../core/widgets/saas_card.dart';
 import '../../categories/cubit/categories_cubit.dart';
+import '../../consent_dnd/cubit/consent_dnd_cubit.dart';
 import '../../contacts/cubit/contacts_cubit.dart';
 import '../../ivr_builder/cubit/ivr_builder_cubit.dart';
+import '../../provider_settings/cubit/providers_cubit.dart';
 import '../../voice_library/cubit/voice_library_cubit.dart';
 import '../cubit/campaigns_cubit.dart';
 
@@ -21,25 +23,39 @@ class CreateCampaignWizardScreen extends StatefulWidget {
 
 class _CreateCampaignWizardScreenState
     extends State<CreateCampaignWizardScreen> {
+  static String _fmtDate(DateTime dt) =>
+      '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
   int _step = 0;
-  final _nameCtrl = TextEditingController(
-    text: 'Pune Clinic & Hospital Outreach Batch 2',
-  );
-  String _categoryId = '1';
-  String _voiceId = '1';
-  String _ivrId = '1';
-  String _contactBatch = 'hospital_contacts_pune_batch.csv (Validated)';
-  String _startDate = '2026-12-10';
-  String _endDate = '2026-12-20';
-  String _windowStart = '10:00:00';
-  String _windowEnd = '17:00:00';
+  final _nameCtrl = TextEditingController();
+  String? _categoryId;
+  String? _voiceId;
+  String? _ivrId;
+  String? _providerId;
+  late String _startDate = _fmtDate(DateTime.now());
+  late String _endDate = _fmtDate(DateTime.now().add(const Duration(days: 7)));
+  String _windowStart = '09:00:00';
+  String _windowEnd = '21:00:00';
   int _maxAttempts = 2;
   final int _retryInterval = 60;
   int _maxConcurrent = 2;
   int _callsPerSecond = 1;
-  bool _autoStop = true;
   bool _complianceConfirmed = true;
-  final Set<String> _days = {'mon', 'tue', 'wed', 'thu', 'fri', 'sat'};
+  bool _isSubmitting = false;
+  final Set<String> _days = {'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'};
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (!mounted) return;
+      context.read<CategoriesCubit>().loadCategories();
+      context.read<ContactsCubit>().loadContacts();
+      context.read<VoiceLibraryCubit>().loadVoiceAssets();
+      context.read<IvrBuilderCubit>().loadFlows();
+      context.read<ProvidersCubit>().loadProviders();
+    });
+  }
 
   @override
   void dispose() {
@@ -53,33 +69,142 @@ class _CreateCampaignWizardScreenState
     final voices = context.watch<VoiceLibraryCubit>().state.items;
     final ivrFlows = context.watch<IvrBuilderCubit>().state.flows;
     final contacts = context.watch<ContactsCubit>().state.items;
+    final telephonyProviders = context
+        .watch<ProvidersCubit>()
+        .state
+        .items
+        .where((p) => p.channel == ProviderChannel.telephony)
+        .toList();
 
-    final safeCategoryId = categories.any((c) => c.id == _categoryId)
-        ? _categoryId
-        : (categories.isNotEmpty ? categories.first.id : '1');
-    final safeVoiceId = voices.any((v) => v.id == _voiceId)
-        ? _voiceId
-        : (voices.isNotEmpty ? voices.first.id : '1');
-    final safeIvrId = ivrFlows.any((f) => f.id == _ivrId)
-        ? _ivrId
-        : (ivrFlows.isNotEmpty ? ivrFlows.first.id : '1');
+    if (categories.isEmpty || voices.isEmpty || ivrFlows.isEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PageHeader(
+            title: 'Create Calling Campaign',
+            subtitle:
+                'Requires at least 1 Category, 1 Voice Asset, and 1 IVR Flow from the backend.',
+            actions: [
+              OutlinedButton.icon(
+                onPressed: () {
+                  context.read<CategoriesCubit>().loadCategories();
+                  context.read<ContactsCubit>().loadContacts();
+                  context.read<VoiceLibraryCubit>().loadVoiceAssets();
+                  context.read<IvrBuilderCubit>().loadFlows();
+                },
+                icon: const Icon(Icons.refresh_rounded, size: 17),
+                label: const Text('Refresh'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => context.pop(),
+                icon: const Icon(Icons.arrow_back, size: 17),
+                label: const Text('Back'),
+              ),
+            ],
+          ),
+          SaasCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Complete Setup Steps Before Launching Campaign',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Categories: ${categories.length} • Voice Assets: ${voices.length} • IVR Flows: ${ivrFlows.length}',
+                  style: const TextStyle(color: AppColors.textSecondary),
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    if (categories.isEmpty)
+                      ElevatedButton.icon(
+                        onPressed: () => context.push('/categories'),
+                        icon: const Icon(Icons.category_outlined, size: 18),
+                        label: const Text('1. Create Category'),
+                      ),
+                    if (voices.isEmpty)
+                      ElevatedButton.icon(
+                        onPressed: () => context.push('/voice-library'),
+                        icon: const Icon(Icons.audio_file_outlined, size: 18),
+                        label: const Text('2. Upload Voice Recording'),
+                      ),
+                    if (ivrFlows.isEmpty)
+                      ElevatedButton.icon(
+                        onPressed: () => context.push('/ivr-builder'),
+                        icon: const Icon(Icons.account_tree_outlined, size: 18),
+                        label: const Text('3. Create IVR Flow'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
 
-    final selectedCat =
-        categories.where((c) => c.id == safeCategoryId).firstOrNull ??
-        categories.first;
-    final eligibleContacts = contacts
+    final safeCategoryId =
+        (_categoryId != null && categories.any((c) => c.id == _categoryId))
+        ? _categoryId!
+        : categories.first.id;
+    final safeVoiceId =
+        (_voiceId != null && voices.any((v) => v.id == _voiceId))
+        ? _voiceId!
+        : voices.first.id;
+    final safeIvrId = (_ivrId != null && ivrFlows.any((f) => f.id == _ivrId))
+        ? _ivrId!
+        : ivrFlows.first.id;
+    final safeProviderId =
+        (_providerId != null &&
+            telephonyProviders.any((p) => p.id == _providerId))
+        ? _providerId!
+        : (telephonyProviders.isNotEmpty ? telephonyProviders.first.id : '1');
+
+    final selectedCat = categories.firstWhere((c) => c.id == safeCategoryId);
+    final categoryContacts = contacts
         .where(
-          (c) => c.categoryName == selectedCat.name && c.isEligibleForCalling,
+          (c) =>
+              c.categoryId == safeCategoryId ||
+              c.categoryName == selectedCat.name,
         )
         .toList();
+    final eligibleContacts = categoryContacts
+        .where((c) => c.isEligibleForCalling)
+        .toList();
+    final pendingContacts = categoryContacts
+        .where(
+          (c) =>
+              c.consentStatus == ConsentStatus.pending &&
+              !c.isDnd &&
+              !c.isSuppressed,
+        )
+        .toList();
+
+    final otherCategoriesWithEligible = [
+      for (final cat in categories)
+        if (cat.id != safeCategoryId)
+          (
+            cat: cat,
+            count: contacts
+                .where(
+                  (c) =>
+                      (c.categoryId == cat.id || c.categoryName == cat.name) &&
+                      c.isEligibleForCalling,
+                )
+                .length,
+          ),
+    ].where((e) => e.count > 0).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         PageHeader(
           title: 'Create Calling Campaign',
-          subtitle:
-              'Creates campaign via POST /api/v1/campaigns with exact schedule, concurrency, and compliance fields.',
+          subtitle: 'Submits campaign payload via POST /api/v1/campaigns.',
           actions: [
             OutlinedButton.icon(
               onPressed: () => context.pop(),
@@ -99,8 +224,9 @@ class _CreateCampaignWizardScreenState
               } else {
                 _launchCampaign(
                   selectedCat,
-                  voices,
-                  ivrFlows,
+                  voices.firstWhere((v) => v.id == safeVoiceId),
+                  ivrFlows.firstWhere((f) => f.id == safeIvrId),
+                  safeProviderId,
                   eligibleContacts,
                 );
               }
@@ -116,9 +242,13 @@ class _CreateCampaignWizardScreenState
                   runSpacing: 10,
                   children: [
                     ElevatedButton(
-                      onPressed: details.onStepContinue,
+                      onPressed: _isSubmitting ? null : details.onStepContinue,
                       child: Text(
-                        _step == 3 ? 'Create & Schedule Campaign' : 'Continue',
+                        _step == 3
+                            ? (_isSubmitting
+                                  ? 'Creating...'
+                                  : 'Create Campaign')
+                            : 'Continue',
                       ),
                     ),
                     if (_step > 0)
@@ -141,6 +271,7 @@ class _CreateCampaignWizardScreenState
                       controller: _nameCtrl,
                       decoration: const InputDecoration(
                         labelText: 'Campaign Name *',
+                        hintText: 'e.g., Hospital Partnership Campaign',
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -148,7 +279,7 @@ class _CreateCampaignWizardScreenState
                       isExpanded: true,
                       initialValue: safeCategoryId,
                       decoration: const InputDecoration(
-                        labelText: 'Partner Category',
+                        labelText: 'Partner Category *',
                       ),
                       items: [
                         for (final c in categories)
@@ -164,54 +295,84 @@ class _CreateCampaignWizardScreenState
                         if (v != null) setState(() => _categoryId = v);
                       },
                     ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: _contactBatch,
-                      decoration: const InputDecoration(
-                        labelText: 'Validated Contact List',
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'hospital_contacts_pune_batch.csv (Validated)',
-                          child: Text(
-                            'hospital_contacts_pune_batch.csv (Validated)',
-                            overflow: TextOverflow.ellipsis,
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'Eligible Contacts (Consent Approved): ${eligibleContacts.length} • Pending Consent: ${pendingContacts.length} • Total in ${selectedCat.name}: ${categoryContacts.length}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: eligibleContacts.isNotEmpty
+                                ? AppColors.success
+                                : AppColors.warning,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        DropdownMenuItem(
-                          value: 'hotel_stays_maharashtra.csv (Validated)',
-                          child: Text(
-                            'hotel_stays_maharashtra.csv (Validated)',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        DropdownMenuItem(
-                          value: 'pune_drivers_optin.csv (Validated)',
-                          child: Text(
-                            'pune_drivers_optin.csv (Validated)',
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                        TextButton.icon(
+                          onPressed: () =>
+                              context.read<ContactsCubit>().loadContacts(),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('Refresh Contacts'),
                         ),
                       ],
-                      onChanged: (v) {
-                        if (v != null) setState(() => _contactBatch = v);
-                      },
                     ),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Verified Calling-Eligible Contacts in ${selectedCat.name}: ${eligibleContacts.length}',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: AppColors.success,
-                        fontWeight: FontWeight.w600,
+                    if (eligibleContacts.isEmpty &&
+                        otherCategoriesWithEligible.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Tip: Approved contacts exist in: ${otherCategoriesWithEligible.map((e) => '${e.cat.name} (${e.count})').join(', ')}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.primary,
+                        ),
                       ),
-                    ),
+                    ],
+                    if (pendingContacts.isNotEmpty ||
+                        eligibleContacts.isEmpty) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (pendingContacts.isNotEmpty)
+                            ElevatedButton.icon(
+                              onPressed: () => _approvePendingContacts(
+                                context,
+                                pendingContacts,
+                              ),
+                              icon: const Icon(
+                                Icons.verified_user_outlined,
+                                size: 17,
+                              ),
+                              label: Text(
+                                'Approve Pending Consent (${pendingContacts.length})',
+                              ),
+                            ),
+                          OutlinedButton.icon(
+                            onPressed: () => context.push('/csv-import'),
+                            icon: const Icon(
+                              Icons.upload_file_rounded,
+                              size: 17,
+                            ),
+                            label: const Text('Import CSV Numbers'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => context.push('/contacts'),
+                            icon: const Icon(Icons.contacts_outlined, size: 17),
+                            label: const Text('Open Contacts'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
               Step(
-                title: const Text('Marathi Voice & IVR Flow'),
+                title: const Text('Voice, IVR & Provider'),
                 isActive: _step >= 1,
                 content: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -220,7 +381,7 @@ class _CreateCampaignWizardScreenState
                       isExpanded: true,
                       initialValue: safeVoiceId,
                       decoration: const InputDecoration(
-                        labelText: 'Voice Recording Asset',
+                        labelText: 'Voice Recording Asset *',
                       ),
                       items: [
                         for (final v in voices)
@@ -241,7 +402,7 @@ class _CreateCampaignWizardScreenState
                       isExpanded: true,
                       initialValue: safeIvrId,
                       decoration: const InputDecoration(
-                        labelText: 'IVR DTMF Response Flow',
+                        labelText: 'IVR DTMF Response Flow *',
                       ),
                       items: [
                         for (final f in ivrFlows)
@@ -257,6 +418,29 @@ class _CreateCampaignWizardScreenState
                         if (v != null) setState(() => _ivrId = v);
                       },
                     ),
+                    if (telephonyProviders.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue: safeProviderId,
+                        decoration: const InputDecoration(
+                          labelText: 'Telephony Provider Account',
+                        ),
+                        items: [
+                          for (final p in telephonyProviders)
+                            DropdownMenuItem(
+                              value: p.id,
+                              child: Text(
+                                '${p.displayName} (${p.mode.apiValue})',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _providerId = v);
+                        },
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -274,9 +458,9 @@ class _CreateCampaignWizardScreenState
                           onPressed: () async {
                             final picked = await showDatePicker(
                               context: context,
-                              initialDate: DateTime(2026, 12, 10),
-                              firstDate: DateTime(2026, 1, 1),
-                              lastDate: DateTime(2028, 12, 31),
+                              initialDate: DateTime.now(),
+                              firstDate: DateTime(2025, 1, 1),
+                              lastDate: DateTime(2030, 12, 31),
                             );
                             if (picked != null) {
                               setState(() {
@@ -292,9 +476,11 @@ class _CreateCampaignWizardScreenState
                           onPressed: () async {
                             final picked = await showDatePicker(
                               context: context,
-                              initialDate: DateTime(2026, 12, 20),
-                              firstDate: DateTime(2026, 1, 1),
-                              lastDate: DateTime(2028, 12, 31),
+                              initialDate: DateTime.now().add(
+                                const Duration(days: 7),
+                              ),
+                              firstDate: DateTime(2025, 1, 1),
+                              lastDate: DateTime(2030, 12, 31),
                             );
                             if (picked != null) {
                               setState(() {
@@ -342,7 +528,7 @@ class _CreateCampaignWizardScreenState
                     ),
                     const SizedBox(height: 14),
                     const Text(
-                      'Allowed Calling Days (mon..sun)',
+                      'Allowed Calling Days',
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -412,41 +598,89 @@ class _CreateCampaignWizardScreenState
                       onChanged: (v) =>
                           setState(() => _maxAttempts = v.round()),
                     ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: _autoStop,
-                      onChanged: (v) => setState(() => _autoStop = v),
-                      title: const Text('Automatically Stop on Completion'),
-                    ),
                   ],
                 ),
               ),
               Step(
-                title: const Text('Compliance Check & Launch'),
+                title: const Text('Compliance Check & Create'),
                 isActive: _step >= 3,
                 content: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(14),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: AppColors.successLight,
+                        color: const Color(0xFFF8FAFC),
                         borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.border),
                       ),
-                      child: const Row(
-                        children: [
-                          Icon(Icons.verified_user, color: AppColors.success),
-                          SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'Pre-flight Check Ready: POST /campaigns/:id/validate enforces voice_asset_id, ivr_flow_id, and consent_status=approved.',
-                              style: TextStyle(fontSize: 12.5),
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        'Category: ${selectedCat.name} • Eligible Contacts: ${eligibleContacts.length} • Pending Consent: ${pendingContacts.length}',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    if (eligibleContacts.isEmpty) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.warningLight,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AppColors.warning.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              pendingContacts.isNotEmpty
+                                  ? '${pendingContacts.length} contact(s) in ${selectedCat.name} are still "pending" consent. Approve consent below before creating the campaign.'
+                                  : 'No contacts found in ${selectedCat.name} yet. Import numbers or switch category in Step 1.',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                if (pendingContacts.isNotEmpty)
+                                  ElevatedButton.icon(
+                                    onPressed: () => _approvePendingContacts(
+                                      context,
+                                      pendingContacts,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.verified_user_outlined,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      'Approve Pending (${pendingContacts.length})',
+                                    ),
+                                  ),
+                                OutlinedButton.icon(
+                                  onPressed: () => context.push('/csv-import'),
+                                  icon: const Icon(
+                                    Icons.upload_file_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text('Import CSV Numbers'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
                     CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _complianceConfirmed,
@@ -467,10 +701,36 @@ class _CreateCampaignWizardScreenState
     );
   }
 
+  Future<void> _approvePendingContacts(
+    BuildContext context,
+    List<ContactModel> pendingContacts,
+  ) async {
+    final ok = await showConfirmDialog(
+      context,
+      title: 'Approve Voice Consent for ${pendingContacts.length} Contacts?',
+      message:
+          'Updates consent_status=approved via POST /consents so these contacts can be dialed by this campaign.',
+      confirmLabel: 'Approve (${pendingContacts.length})',
+    );
+    if (!ok || !context.mounted) return;
+    final (count, err) = await context
+        .read<ConsentDndCubit>()
+        .approveContactsBulk([for (final c in pendingContacts) c.id]);
+    if (!context.mounted) return;
+    showAppSnackBar(
+      context,
+      err != null
+          ? 'Approved $count contacts ($err)'
+          : 'Approved voice consent for $count contacts!',
+      isError: count == 0 && err != null,
+    );
+  }
+
   Future<void> _launchCampaign(
     CategoryModel cat,
-    List<VoiceAssetModel> voices,
-    List<IvrFlowModel> ivrFlows,
+    VoiceAssetModel voice,
+    IvrFlowModel ivr,
+    String providerId,
     List<ContactModel> eligibleContacts,
   ) async {
     if (_nameCtrl.text.trim().isEmpty) {
@@ -485,33 +745,34 @@ class _CreateCampaignWizardScreenState
       );
       return;
     }
-    final voice =
-        voices.where((v) => v.id == _voiceId).firstOrNull ?? voices.first;
-    final ivr =
-        ivrFlows.where((f) => f.id == _ivrId).firstOrNull ?? ivrFlows.first;
-
     final contactIds = [
       for (final c in eligibleContacts)
         if (int.tryParse(c.id) != null) int.parse(c.id),
     ];
+    if (contactIds.isEmpty) {
+      showAppSnackBar(
+        context,
+        'No approved/eligible contacts found in ${cat.name}',
+        isError: true,
+      );
+      return;
+    }
 
+    setState(() => _isSubmitting = true);
     final newCampaign = CampaignModel(
-      id: 'cmp_${DateTime.now().millisecondsSinceEpoch}',
+      id: '',
       name: _nameCtrl.text.trim(),
       categoryId: cat.id,
       categoryName: cat.name,
-      contactListLabel: _contactBatch,
       voiceAssetId: voice.id,
       voiceTitle: voice.fileName,
       ivrFlowId: ivr.id,
       ivrFlowName: ivr.name,
-      providerAccountId: '1',
-      status: CampaignStatus.scheduled,
-      complianceStatus: ComplianceStatus.approved,
-      totalContacts: eligibleContacts.isEmpty ? 250 : eligibleContacts.length,
-      eligibleContacts: eligibleContacts.isEmpty
-          ? 215
-          : eligibleContacts.length,
+      providerAccountId: providerId,
+      status: CampaignStatus.draft,
+      complianceStatus: ComplianceStatus.pending,
+      totalContacts: contactIds.length,
+      eligibleContacts: contactIds.length,
       completedCalls: 0,
       answeredCalls: 0,
       interestedLeads: 0,
@@ -525,16 +786,27 @@ class _CreateCampaignWizardScreenState
       retryIntervalMinutes: _retryInterval,
       maxConcurrentCalls: _maxConcurrent,
       callsPerSecond: _callsPerSecond,
-      autoStopOnComplete: _autoStop,
-      estimatedCostInr: 107.5,
+      estimatedCostInr: 0,
     );
 
-    final created = await context.read<CampaignsCubit>().createCampaign(
+    final (created, err) = await context.read<CampaignsCubit>().createCampaign(
       newCampaign,
-      contactIds: contactIds.isEmpty ? const [1, 2, 3] : contactIds,
+      contactIds: contactIds,
     );
     if (!mounted) return;
-    showAppSnackBar(context, 'Campaign "${created.name}" created!');
-    context.pushReplacement('/campaigns/${created.id}');
+    setState(() => _isSubmitting = false);
+    if (err != null) {
+      showAppSnackBar(context, err, isError: true);
+      return;
+    }
+    showAppSnackBar(
+      context,
+      'Campaign "${created?.name ?? _nameCtrl.text}" created!',
+    );
+    if (created != null) {
+      context.pushReplacement('/campaigns/${created.id}');
+    } else {
+      context.pop();
+    }
   }
 }

@@ -179,17 +179,6 @@ class _SystemSettingsScreenState extends State<SystemSettingsScreen> {
                   ),
                   title: const Text('Require Recording Disclosure Notice'),
                 ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: s.mockSimulationMode,
-                  onChanged: (v) => context.read<SystemSettingsCubit>().update(
-                    s.copyWith(mockSimulationMode: v),
-                  ),
-                  title: const Text('Mock Fallback Enabled'),
-                  subtitle: const Text(
-                    'Uses local mock data automatically if ${ApiConstants.baseUrl} is unreachable.',
-                  ),
-                ),
                 const SizedBox(height: 14),
                 Align(
                   alignment: Alignment.centerRight,

@@ -1,7 +1,6 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
-import '../../../core/state/demo_seed_data.dart';
 import '../../../utils/api_constants.dart';
 import '../../../utils/api_service.dart';
 
@@ -34,13 +33,11 @@ class CategoriesState extends Equatable {
 
 class CategoriesCubit extends Cubit<CategoriesState> {
   CategoriesCubit(this._api)
-    : super(
-        const CategoriesState(items: DemoSeedData.categories, isLoading: false),
-      );
+    : super(const CategoriesState(items: [], isLoading: false));
 
   final ApiService _api;
 
-  Future<void> loadCategories({int page = 1, int limit = 20}) async {
+  Future<void> loadCategories({int page = 1, int limit = 50}) async {
     emit(state.copyWith(isLoading: true, errorMessage: null));
     try {
       final data = await _api.get(
@@ -50,18 +47,18 @@ class CategoriesCubit extends Cubit<CategoriesState> {
       final rawItems = data is Map<String, dynamic>
           ? (data['items'] as List<dynamic>? ?? [])
           : (data is List ? data : <dynamic>[]);
-      if (rawItems.isNotEmpty) {
-        final parsed = rawItems
-            .map((e) => CategoryModel.fromJson(e as Map<String, dynamic>))
-            .toList();
-        emit(CategoriesState(items: parsed, isLoading: false));
-        return;
-      }
-    } catch (_) {}
-    emit(state.copyWith(isLoading: false));
+      final parsed = rawItems
+          .map((e) => CategoryModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+      emit(CategoriesState(items: parsed, isLoading: false));
+    } on ApiException catch (e) {
+      emit(state.copyWith(isLoading: false, errorMessage: e.message));
+    } catch (e) {
+      emit(state.copyWith(isLoading: false, errorMessage: e.toString()));
+    }
   }
 
-  Future<void> addCategory(CategoryModel category) async {
+  Future<String?> addCategory(CategoryModel category) async {
     try {
       final data = await _api.post(
         ApiConstants.categories,
@@ -70,39 +67,64 @@ class CategoriesCubit extends Cubit<CategoriesState> {
       if (data is Map<String, dynamic>) {
         final created = CategoryModel.fromJson(data);
         emit(state.copyWith(items: [created, ...state.items]));
-        return;
+        return null;
       }
-    } catch (_) {}
-    emit(state.copyWith(items: [category, ...state.items]));
+      await loadCategories();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 
-  Future<void> updateCategory(CategoryModel updated) async {
+  Future<String?> updateCategory(CategoryModel updated) async {
     try {
-      await _api.put(
+      final data = await _api.put(
         ApiConstants.categoryById(updated.id),
-        data: updated.toJson(),
+        data: {
+          'name': updated.name,
+          'description': updated.description,
+          'sub_categories': updated.subCategories,
+          'is_active': updated.isActive,
+        },
       );
-    } catch (_) {}
-    emit(
-      state.copyWith(
-        items: [
-          for (final c in state.items)
-            if (c.id == updated.id) updated else c,
-        ],
-      ),
-    );
+      final saved = data is Map<String, dynamic>
+          ? CategoryModel.fromJson(data)
+          : updated;
+      emit(
+        state.copyWith(
+          items: [
+            for (final c in state.items)
+              if (c.id == updated.id) saved else c,
+          ],
+        ),
+      );
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 
-  Future<void> toggleActive(String id) async {
+  Future<String?> toggleActive(String id) async {
     final target = state.items.where((c) => c.id == id).firstOrNull;
-    if (target == null) return;
-    await updateCategory(target.copyWith(isActive: !target.isActive));
+    if (target == null) return 'Category not found';
+    return updateCategory(target.copyWith(isActive: !target.isActive));
   }
 
-  Future<void> deleteCategory(String id) async {
+  Future<String?> deleteCategory(String id) async {
     try {
       await _api.delete(ApiConstants.categoryById(id));
-    } catch (_) {}
-    emit(state.copyWith(items: state.items.where((c) => c.id != id).toList()));
+      emit(
+        state.copyWith(items: state.items.where((c) => c.id != id).toList()),
+      );
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 }

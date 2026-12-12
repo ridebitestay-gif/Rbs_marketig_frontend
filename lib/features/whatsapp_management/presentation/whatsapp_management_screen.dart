@@ -4,6 +4,7 @@ import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
+import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
 import '../cubit/whatsapp_cubit.dart';
@@ -18,6 +19,14 @@ class WhatsappManagementScreen extends StatefulWidget {
 
 class _WhatsappManagementScreenState extends State<WhatsappManagementScreen> {
   int _tabIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (mounted) context.read<WhatsappCubit>().loadAll();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -37,12 +46,12 @@ class _WhatsappManagementScreenState extends State<WhatsappManagementScreen> {
         PageHeader(
           title: 'WhatsApp Management (Official BSP)',
           subtitle:
-              'Manage BSP-approved WhatsApp templates (GET / POST /whatsapp/templates) and delivery logs.',
+              'Manage BSP WhatsApp templates (GET / POST /whatsapp/templates) and delivery logs.',
           actions: [
             OutlinedButton.icon(
               onPressed: () => context.read<WhatsappCubit>().loadAll(),
               icon: const Icon(Icons.refresh_rounded, size: 17),
-              label: const Text('Sync API'),
+              label: const Text('Refresh'),
             ),
             ElevatedButton.icon(
               onPressed: () => _openTemplateDialog(context),
@@ -51,26 +60,6 @@ class _WhatsappManagementScreenState extends State<WhatsappManagementScreen> {
             ),
           ],
         ),
-        SaasCard(
-          color: AppColors.successLight,
-          borderColor: AppColors.success.withValues(alpha: 0.3),
-          child: const Row(
-            children: [
-              Icon(Icons.verified_outlined, color: AppColors.success),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Official BSP Policy: Only Meta-approved templates and explicitly opted-in WhatsApp contacts are eligible.',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
         SaasCard(
           padding: const EdgeInsets.all(10),
           child: Wrap(
@@ -91,139 +80,111 @@ class _WhatsappManagementScreenState extends State<WhatsappManagementScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        if (_tabIndex == 0)
-          LayoutBuilder(
-            builder: (context, constraints) {
-              const spacing = 14.0;
-              final w = (constraints.maxWidth - spacing * (cols - 1)) / cols;
-              return Wrap(
-                spacing: spacing,
-                runSpacing: spacing,
-                children: [
-                  for (final t in templates)
-                    SizedBox(
-                      width: w,
-                      child: SaasCard(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              alignment: WrapAlignment.spaceBetween,
-                              spacing: 8,
-                              runSpacing: 6,
-                              children: [
-                                Text(
-                                  t.name,
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                StatusBadge(
-                                  label: t.approvalStatus.apiValue
-                                      .toUpperCase(),
-                                  color:
-                                      t.approvalStatus ==
-                                          WhatsappTemplateApprovalStatus
-                                              .approved
-                                      ? AppColors.success
-                                      : AppColors.warning,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '${t.bspName} • ${t.category} • lang: ${t.language}',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textMuted,
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFECFDF5),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: AppColors.success.withValues(
-                                    alpha: 0.25,
-                                  ),
-                                ),
-                              ),
-                              child: Text(
-                                t.bodyText,
-                                style: const TextStyle(fontSize: 13),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                OutlinedButton.icon(
-                                  onPressed: () =>
-                                      _openTemplateDialog(context, existing: t),
-                                  icon: const Icon(
-                                    Icons.edit_outlined,
-                                    size: 16,
-                                  ),
-                                  label: const Text('Edit'),
-                                ),
-                                OutlinedButton.icon(
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: AppColors.danger,
-                                  ),
-                                  onPressed: () async {
-                                    final ok = await showConfirmDialog(
-                                      context,
-                                      title: 'Delete WhatsApp Template',
-                                      message: 'Delete "${t.name}"?',
-                                      confirmLabel: 'Delete',
-                                      isDanger: true,
-                                    );
-                                    if (ok && context.mounted) {
-                                      context
-                                          .read<WhatsappCubit>()
-                                          .deleteTemplate(t.id);
-                                      showAppSnackBar(
-                                        context,
-                                        'WhatsApp template deleted',
-                                      );
-                                    }
-                                  },
-                                  icon: const Icon(
-                                    Icons.delete_outline,
-                                    size: 16,
-                                  ),
-                                  label: const Text('Delete'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
-              );
-            },
+        if (waState.isLoading)
+          const LoadingStateWidget(message: 'Loading WhatsApp data...')
+        else if (waState.errorMessage != null &&
+            templates.isEmpty &&
+            logs.isEmpty)
+          ErrorStateWidget(
+            message: waState.errorMessage!,
+            onRetry: () => context.read<WhatsappCubit>().loadAll(),
           )
+        else if (_tabIndex == 0)
+          templates.isEmpty
+              ? EmptyStateWidget(
+                  icon: Icons.chat_outlined,
+                  title: 'No WhatsApp templates found',
+                  message: 'Create a BSP-compliant WhatsApp message template.',
+                  actionLabel: 'Add WhatsApp Template',
+                  onAction: () => _openTemplateDialog(context),
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    const spacing = 14.0;
+                    final w =
+                        (constraints.maxWidth - spacing * (cols - 1)) / cols;
+                    return Wrap(
+                      spacing: spacing,
+                      runSpacing: spacing,
+                      children: [
+                        for (final t in templates)
+                          SizedBox(
+                            width: w,
+                            child: SaasCard(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      Text(
+                                        t.name,
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      StatusBadge(
+                                        label: t.approvalStatus.apiValue
+                                            .toUpperCase(),
+                                        color:
+                                            t.approvalStatus ==
+                                                WhatsappTemplateApprovalStatus
+                                                    .approved
+                                            ? AppColors.success
+                                            : AppColors.warning,
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    '${t.category} • lang: ${t.language} • BSP ID: ${t.bspTemplateId}',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.textMuted,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFECFDF5),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: AppColors.success.withValues(
+                                          alpha: 0.25,
+                                        ),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      t.bodyText,
+                                      style: const TextStyle(fontSize: 13),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                )
         else
           ResponsivePaginatedCollection<WhatsappLogModel>(
             items: logs,
             columns: const [
-              DataColumn(label: Text('Recipient')),
+              DataColumn(label: Text('Mobile Number')),
               DataColumn(label: Text('Template')),
-              DataColumn(label: Text('BSP')),
               DataColumn(label: Text('Status')),
               DataColumn(label: Text('Sent At')),
             ],
             rowBuilder: (l) => DataRow(
               cells: [
-                DataCell(Text('${l.recipientName} (${l.mobileNumber})')),
+                DataCell(Text(l.mobileNumber)),
                 DataCell(Text(l.templateName)),
-                DataCell(Text(l.bspName)),
                 DataCell(
                   StatusBadge(
                     label: l.status.apiValue.toUpperCase(),
@@ -243,11 +204,11 @@ class _WhatsappManagementScreenState extends State<WhatsappManagementScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${l.recipientName} (${l.mobileNumber})',
+                    l.mobileNumber,
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 4),
-                  Text('${l.templateName} • ${l.bspName}'),
+                  Text(l.templateName),
                   const SizedBox(height: 6),
                   StatusBadge(
                     label: l.status.apiValue.toUpperCase(),
@@ -261,29 +222,19 @@ class _WhatsappManagementScreenState extends State<WhatsappManagementScreen> {
     );
   }
 
-  Future<void> _openTemplateDialog(
-    BuildContext context, {
-    WhatsappTemplateModel? existing,
-  }) async {
+  Future<void> _openTemplateDialog(BuildContext context) async {
     final formKey = GlobalKey<FormState>();
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final bspIdCtrl = TextEditingController(
-      text: existing?.bspTemplateId ?? 'BSP_WA_NEW',
-    );
-    final bodyCtrl = TextEditingController(text: existing?.bodyText ?? '');
-    var bsp = existing?.bspName ?? 'Gupshup (Mock BSP)';
-    var category = existing?.category ?? 'UTILITY';
-    var lang = existing?.language ?? 'mr';
+    final nameCtrl = TextEditingController();
+    final bspIdCtrl = TextEditingController();
+    final bodyCtrl = TextEditingController();
+    var category = 'MARKETING';
+    var lang = 'mr';
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(
-            existing == null
-                ? 'New WhatsApp Template'
-                : 'Edit WhatsApp Template',
-          ),
+          title: const Text('New WhatsApp Template (POST /whatsapp/templates)'),
           content: SizedBox(
             width: Responsive.dialogWidth(ctx, maxWidth: 490),
             child: SingleChildScrollView(
@@ -304,33 +255,8 @@ class _WhatsappManagementScreenState extends State<WhatsappManagementScreen> {
                     TextFormField(
                       controller: bspIdCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'bsp_template_id',
+                        labelText: 'bsp_template_id (optional)',
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: bsp,
-                      decoration: const InputDecoration(
-                        labelText: 'BSP Provider',
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'Gupshup (Mock BSP)',
-                          child: Text('Gupshup (Mock BSP)'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'Interakt (Mock BSP)',
-                          child: Text('Interakt (Mock BSP)'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'AiSensy (Mock BSP)',
-                          child: Text('AiSensy (Mock BSP)'),
-                        ),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setDialogState(() => bsp = v);
-                      },
                     ),
                     const SizedBox(height: 10),
                     Row(
@@ -407,34 +333,23 @@ class _WhatsappManagementScreenState extends State<WhatsappManagementScreen> {
             ElevatedButton(
               onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
-                final model = WhatsappTemplateModel(
-                  id:
-                      existing?.id ??
-                      'wa_${DateTime.now().millisecondsSinceEpoch}',
+                final err = await context.read<WhatsappCubit>().createTemplate(
                   name: nameCtrl.text.trim(),
                   bspTemplateId: bspIdCtrl.text.trim(),
-                  bspName: bsp,
-                  category: category,
                   language: lang,
-                  approvalStatus:
-                      existing?.approvalStatus ??
-                      WhatsappTemplateApprovalStatus.pendingMeta,
-                  ivrTrigger: 'Press 1 (Interested)',
+                  category: category,
                   bodyText: bodyCtrl.text.trim(),
-                  optInRequired: true,
                 );
-                if (existing == null) {
-                  await context.read<WhatsappCubit>().createTemplate(model);
-                  if (context.mounted) {
-                    showAppSnackBar(context, 'WhatsApp template added');
-                  }
-                } else {
-                  context.read<WhatsappCubit>().updateTemplate(model);
-                  showAppSnackBar(context, 'WhatsApp template updated');
-                }
                 if (ctx.mounted) Navigator.of(ctx).pop();
+                if (context.mounted) {
+                  showAppSnackBar(
+                    context,
+                    err ?? 'WhatsApp template created',
+                    isError: err != null,
+                  );
+                }
               },
-              child: Text(existing == null ? 'Save Template' : 'Update'),
+              child: const Text('Save Template'),
             ),
           ],
         ),

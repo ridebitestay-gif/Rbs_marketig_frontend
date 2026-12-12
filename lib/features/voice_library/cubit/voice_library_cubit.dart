@@ -2,128 +2,91 @@ import 'dart:typed_data';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/models/app_models.dart';
-import '../../../core/state/demo_seed_data.dart';
 import '../../../utils/api_constants.dart';
 import '../../../utils/api_service.dart';
 
 class VoiceLibraryState extends Equatable {
-  const VoiceLibraryState({required this.items, required this.isLoading});
+  const VoiceLibraryState({
+    required this.items,
+    required this.isLoading,
+    this.errorMessage,
+  });
 
   final List<VoiceAssetModel> items;
   final bool isLoading;
+  final String? errorMessage;
 
-  VoiceLibraryState copyWith({List<VoiceAssetModel>? items, bool? isLoading}) {
+  VoiceLibraryState copyWith({
+    List<VoiceAssetModel>? items,
+    bool? isLoading,
+    String? errorMessage,
+  }) {
     return VoiceLibraryState(
       items: items ?? this.items,
       isLoading: isLoading ?? this.isLoading,
+      errorMessage: errorMessage,
     );
   }
 
   @override
-  List<Object?> get props => [items, isLoading];
+  List<Object?> get props => [items, isLoading, errorMessage];
 }
 
 class VoiceLibraryCubit extends Cubit<VoiceLibraryState> {
   VoiceLibraryCubit(this._api)
-    : super(
-        const VoiceLibraryState(
-          items: DemoSeedData.voiceAssets,
-          isLoading: false,
-        ),
-      );
+    : super(const VoiceLibraryState(items: [], isLoading: false));
 
   final ApiService _api;
 
   Future<void> loadVoiceAssets() async {
-    emit(state.copyWith(isLoading: true));
+    emit(state.copyWith(isLoading: true, errorMessage: null));
     try {
       final data = await _api.get(ApiConstants.voiceAssets);
       final raw = data is Map<String, dynamic>
           ? (data['items'] as List<dynamic>? ?? [])
           : (data is List ? data : <dynamic>[]);
-      if (raw.isNotEmpty) {
-        final parsed = raw
-            .map((e) => VoiceAssetModel.fromJson(e as Map<String, dynamic>))
-            .toList();
-        emit(VoiceLibraryState(items: parsed, isLoading: false));
-        return;
-      }
-    } catch (_) {}
-    emit(state.copyWith(isLoading: false));
+      final parsed = raw
+          .map((e) => VoiceAssetModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+      emit(VoiceLibraryState(items: parsed, isLoading: false));
+    } on ApiException catch (e) {
+      emit(state.copyWith(isLoading: false, errorMessage: e.message));
+    } catch (e) {
+      emit(state.copyWith(isLoading: false, errorMessage: e.toString()));
+    }
   }
 
-  Future<void> uploadVoiceAsset({
-    Uint8List? bytes,
+  Future<String?> uploadVoiceAsset({
+    required Uint8List bytes,
     required String fileName,
     required String title,
     required String language,
-    required String categoryName,
-    required int durationSeconds,
-    required String version,
-    required String uploadedBy,
-    required String transcript,
+    int? durationSeconds,
   }) async {
     try {
-      if (bytes != null) {
-        final data = await _api.uploadMultipart(
-          ApiConstants.voiceAssets,
-          fileField: 'audio',
-          bytes: bytes,
-          filename: fileName,
-          fields: {
-            'title': title,
-            'language': language,
-            'duration_seconds': durationSeconds,
-          },
-        );
-        if (data is Map<String, dynamic>) {
-          final created = VoiceAssetModel.fromJson(data).copyWith(
-            categoryName: categoryName,
-            version: version,
-            uploadedBy: uploadedBy,
-            transcript: transcript,
-          );
-          emit(state.copyWith(items: [created, ...state.items]));
-          return;
-        }
+      final data = await _api.uploadMultipart(
+        ApiConstants.voiceAssets,
+        fileField: 'audio',
+        bytes: bytes,
+        filename: fileName,
+        fields: {
+          'title': title,
+          'language': language,
+          if (durationSeconds != null)
+            'duration_seconds': durationSeconds.toString(),
+        },
+      );
+      if (data is Map<String, dynamic>) {
+        final created = VoiceAssetModel.fromJson(data);
+        emit(state.copyWith(items: [created, ...state.items]));
+        return null;
       }
-    } catch (_) {}
-
-    emit(
-      state.copyWith(
-        items: [
-          VoiceAssetModel(
-            id: 'voc_${DateTime.now().millisecondsSinceEpoch}',
-            title: title,
-            fileName: fileName,
-            fileUrl: '${ApiConstants.mediaBaseUrl}/voice/$fileName',
-            language: language,
-            categoryName: categoryName,
-            durationSeconds: durationSeconds,
-            version: version,
-            uploadedBy: uploadedBy,
-            uploadedAt: '2026-12-08',
-            transcript: transcript,
-            isApproved: true,
-          ),
-          ...state.items,
-        ],
-      ),
-    );
-  }
-
-  void toggleApproval(String id) {
-    emit(
-      state.copyWith(
-        items: [
-          for (final v in state.items)
-            if (v.id == id) v.copyWith(isApproved: !v.isApproved) else v,
-        ],
-      ),
-    );
-  }
-
-  void deleteVoiceAsset(String id) {
-    emit(state.copyWith(items: state.items.where((v) => v.id != id).toList()));
+      await loadVoiceAssets();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 }

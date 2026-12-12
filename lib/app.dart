@@ -21,10 +21,22 @@ import 'features/system_settings/cubit/system_settings_cubit.dart';
 import 'features/voice_library/cubit/voice_library_cubit.dart';
 import 'features/whatsapp_management/cubit/whatsapp_cubit.dart';
 import 'utils/api_service.dart';
+import 'utils/auth_session_store.dart';
 import 'utils/socket_service.dart';
 
 class RbsSmartCallingApp extends StatefulWidget {
-  const RbsSmartCallingApp({super.key});
+  const RbsSmartCallingApp({
+    super.key,
+    this.apiService,
+    this.socketService,
+    this.sessionStore,
+    this.initialSession,
+  });
+
+  final ApiService? apiService;
+  final SocketService? socketService;
+  final AuthSessionStore? sessionStore;
+  final PersistedAuthSession? initialSession;
 
   @override
   State<RbsSmartCallingApp> createState() => _RbsSmartCallingAppState();
@@ -33,6 +45,7 @@ class RbsSmartCallingApp extends StatefulWidget {
 class _RbsSmartCallingAppState extends State<RbsSmartCallingApp> {
   late final ApiService _apiService;
   late final SocketService _socketService;
+  late final AuthSessionStore _sessionStore;
   late final AuthCubit _authCubit;
   late final ContactsCubit _contactsCubit;
   late final GoRouter _router;
@@ -40,9 +53,26 @@ class _RbsSmartCallingAppState extends State<RbsSmartCallingApp> {
   @override
   void initState() {
     super.initState();
-    _apiService = ApiService();
-    _socketService = SocketService();
-    _authCubit = AuthCubit(_apiService);
+    _apiService = widget.apiService ?? ApiService();
+    _socketService = widget.socketService ?? SocketService();
+    _sessionStore = widget.sessionStore ?? InMemoryAuthSessionStore();
+    _authCubit = AuthCubit(
+      _apiService,
+      sessionStore: _sessionStore,
+      initialSession: widget.initialSession,
+    );
+    _apiService.onTokensUpdated = (accessToken, refreshToken) {
+      _sessionStore.updateTokens(
+        accessToken: accessToken,
+        refreshToken: refreshToken,
+      );
+    };
+    _apiService.onAuthExpired = () {
+      _authCubit.logout();
+    };
+    if (_authCubit.state.isAuthenticated) {
+      Future.microtask(() => _authCubit.refreshMe());
+    }
     _contactsCubit = ContactsCubit(_apiService);
     _router = createAppRouter(_authCubit);
   }

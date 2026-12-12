@@ -12,7 +12,6 @@ class SystemSettingsCubit extends Cubit<SystemSettingsModel> {
           enforceStrictConsent: true,
           enforceDndScrubbing: true,
           requireRecordingDisclosure: true,
-          mockSimulationMode: true,
           dailyCallCap: 1000,
           autoPauseCreditThresholdInr: 500.0,
         ),

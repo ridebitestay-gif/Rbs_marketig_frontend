@@ -5,9 +5,11 @@ import '../../../core/models/app_models.dart';
 import '../../../core/responsive/responsive.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/confirm_dialog.dart';
+import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/responsive_data_table.dart';
 import '../../../core/widgets/saas_card.dart';
 import '../../categories/cubit/categories_cubit.dart';
+import '../../consent_dnd/cubit/consent_dnd_cubit.dart';
 import '../cubit/contacts_cubit.dart';
 
 class ContactsScreen extends StatefulWidget {
@@ -24,11 +26,22 @@ class _ContactsScreenState extends State<ContactsScreen> {
   bool _sortAsc = true;
 
   @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (!mounted) return;
+      context.read<CategoriesCubit>().loadCategories();
+      context.read<ContactsCubit>().loadContacts();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final contacts = context.watch<ContactsCubit>().state.items;
+    final contactsState = context.watch<ContactsCubit>().state;
+    final contacts = contactsState.items;
     final categories = context.watch<CategoriesCubit>().state.items;
 
-    var filtered = contacts.where((c) {
+    final filtered = contacts.where((c) {
       final matchesSearch =
           _search.isEmpty ||
           c.organizationName.toLowerCase().contains(_search.toLowerCase()) ||
@@ -36,7 +49,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
           c.mobileNumber.contains(_search) ||
           c.city.toLowerCase().contains(_search.toLowerCase());
       final matchesCategory =
-          _categoryFilter == 'ALL' || c.categoryName == _categoryFilter;
+          _categoryFilter == 'ALL' || c.categoryId == _categoryFilter;
       final matchesEligibility = switch (_eligibilityFilter) {
         'ELIGIBLE' => c.isEligibleForCalling,
         'PENDING' => c.consentStatus == ConsentStatus.pending,
@@ -46,6 +59,15 @@ class _ContactsScreenState extends State<ContactsScreen> {
       };
       return matchesSearch && matchesCategory && matchesEligibility;
     }).toList();
+
+    final pendingInView = filtered
+        .where(
+          (c) =>
+              c.consentStatus == ConsentStatus.pending &&
+              !c.isDnd &&
+              !c.isSuppressed,
+        )
+        .toList();
 
     filtered.sort(
       (a, b) => _sortAsc
@@ -61,18 +83,49 @@ class _ContactsScreenState extends State<ContactsScreen> {
           subtitle:
               'Search, verify consent proofs, and manage partner contacts (GET / POST /contacts).',
           actions: [
+            if (pendingInView.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final ok = await showConfirmDialog(
+                    context,
+                    title:
+                        'Approve Consent for ${pendingInView.length} Contacts?',
+                    message:
+                        'Records voice consent_status=approved via POST /consents for all pending non-DND contacts shown in the current filter.',
+                    confirmLabel: 'Approve All (${pendingInView.length})',
+                  );
+                  if (!ok || !context.mounted) return;
+                  final (count, err) = await context
+                      .read<ConsentDndCubit>()
+                      .approveContactsBulk([
+                        for (final c in pendingInView) c.id,
+                      ]);
+                  if (!context.mounted) return;
+                  showAppSnackBar(
+                    context,
+                    err != null
+                        ? 'Approved $count contacts (last error: $err)'
+                        : 'Approved voice consent for $count contacts',
+                    isError: count == 0 && err != null,
+                  );
+                },
+                icon: const Icon(Icons.verified_user_outlined, size: 18),
+                label: Text('Approve Pending (${pendingInView.length})'),
+              ),
             OutlinedButton.icon(
               onPressed: () => context.read<ContactsCubit>().loadContacts(),
               icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Sync API'),
+              label: const Text('Refresh'),
             ),
             OutlinedButton.icon(
               onPressed: () => context.push('/csv-import'),
               icon: const Icon(Icons.upload_file_rounded, size: 18),
-              label: const Text('CSV Import Wizard'),
+              label: const Text('CSV Import'),
             ),
             ElevatedButton.icon(
-              onPressed: () => _openContactDialog(context, categories),
+              onPressed: categories.isEmpty
+                  ? null
+                  : () => _openAddContactDialog(context, categories),
               icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
               label: const Text('Add Contact'),
             ),
@@ -99,7 +152,11 @@ class _ContactsScreenState extends State<ContactsScreen> {
                 width: Responsive.isMobile(context) ? double.infinity : 190,
                 child: DropdownButtonFormField<String>(
                   isExpanded: true,
-                  initialValue: _categoryFilter,
+                  initialValue:
+                      _categoryFilter == 'ALL' ||
+                          categories.any((c) => c.id == _categoryFilter)
+                      ? _categoryFilter
+                      : 'ALL',
                   decoration: const InputDecoration(labelText: 'Category'),
                   items: [
                     const DropdownMenuItem(
@@ -107,7 +164,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                       child: Text('All Categories'),
                     ),
                     for (final c in categories)
-                      DropdownMenuItem(value: c.name, child: Text(c.name)),
+                      DropdownMenuItem(value: c.id, child: Text(c.name)),
                   ],
                   onChanged: (v) {
                     if (v != null) setState(() => _categoryFilter = v);
@@ -154,154 +211,126 @@ class _ContactsScreenState extends State<ContactsScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        ResponsivePaginatedCollection<ContactModel>(
-          items: filtered,
-          rowsPerPage: 6,
-          emptyTitle: 'No contacts match filters',
-          emptyMessage:
-              'Adjust your filters or import verified contacts via CSV.',
-          columns: const [
-            DataColumn(label: Text('Organization')),
-            DataColumn(label: Text('Contact Person')),
-            DataColumn(label: Text('Mobile')),
-            DataColumn(label: Text('Category')),
-            DataColumn(label: Text('Consent & DND')),
-            DataColumn(label: Text('Actions')),
-          ],
-          rowBuilder: (contact) => DataRow(
-            cells: [
-              DataCell(
-                Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      contact.organizationName,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    Text(
-                      '${contact.city} • ${contact.source}',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: AppColors.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              DataCell(
-                Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(contact.contactPerson),
-                    Text(
-                      contact.contactType,
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: AppColors.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              DataCell(Text(contact.mobileNumber)),
-              DataCell(
-                StatusBadge(
-                  label: contact.categoryName,
-                  color: AppColors.indigo,
-                ),
-              ),
-              DataCell(_consentBadge(contact)),
-              DataCell(
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: 'Edit Contact',
-                      icon: const Icon(Icons.edit_outlined, size: 19),
-                      onPressed: () => _openContactDialog(
-                        context,
-                        categories,
-                        existing: contact,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Delete Contact',
-                      icon: const Icon(
-                        Icons.delete_outline,
-                        size: 19,
-                        color: AppColors.danger,
-                      ),
-                      onPressed: () => _deleteContact(context, contact),
-                    ),
-                  ],
-                ),
-              ),
+        if (contactsState.isLoading)
+          const LoadingStateWidget(message: 'Loading contacts...')
+        else if (contactsState.errorMessage != null && contacts.isEmpty)
+          ErrorStateWidget(
+            message: contactsState.errorMessage!,
+            onRetry: () => context.read<ContactsCubit>().loadContacts(),
+          )
+        else
+          ResponsivePaginatedCollection<ContactModel>(
+            items: filtered,
+            rowsPerPage: 6,
+            emptyTitle: 'No contacts found',
+            emptyMessage: 'Add a contact or import a CSV file.',
+            columns: const [
+              DataColumn(label: Text('Organization')),
+              DataColumn(label: Text('Contact Person')),
+              DataColumn(label: Text('Mobile')),
+              DataColumn(label: Text('Category')),
+              DataColumn(label: Text('Consent & DND')),
+              DataColumn(label: Text('Actions')),
             ],
-          ),
-          mobileCardBuilder: (contact) => SaasCard(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    Text(
-                      contact.organizationName,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 15,
+            rowBuilder: (contact) => DataRow(
+              cells: [
+                DataCell(
+                  Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        contact.organizationName.isEmpty
+                            ? 'Partner'
+                            : contact.organizationName,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
-                    ),
-                    _consentBadge(contact),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '${contact.contactPerson} (${contact.contactType})',
-                  style: const TextStyle(fontSize: 13),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${contact.mobileNumber} • ${contact.city} • ${contact.categoryName}',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.textMuted,
+                      Text(
+                        '${contact.city} • ${contact.source}',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.textMuted,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: () => _openContactDialog(
-                        context,
-                        categories,
-                        existing: contact,
+                DataCell(
+                  Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(contact.contactPerson),
+                      Text(
+                        contact.contactType,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.textMuted,
+                        ),
                       ),
-                      icon: const Icon(Icons.edit_outlined, size: 16),
-                      label: const Text('Edit'),
-                    ),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.danger,
-                      ),
-                      onPressed: () => _deleteContact(context, contact),
-                      icon: const Icon(Icons.delete_outline, size: 16),
-                      label: const Text('Delete'),
-                    ),
-                  ],
+                    ],
+                  ),
+                ),
+                DataCell(Text(contact.mobileNumber)),
+                DataCell(
+                  StatusBadge(
+                    label: contact.categoryName,
+                    color: AppColors.indigo,
+                  ),
+                ),
+                DataCell(_consentBadge(contact)),
+                DataCell(
+                  OutlinedButton.icon(
+                    onPressed: () => _openConsentDialog(context, contact),
+                    icon: const Icon(Icons.verified_user_outlined, size: 16),
+                    label: const Text('Consent'),
+                  ),
                 ),
               ],
             ),
+            mobileCardBuilder: (contact) => SaasCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      Text(
+                        contact.organizationName.isEmpty
+                            ? 'Partner'
+                            : contact.organizationName,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                        ),
+                      ),
+                      _consentBadge(contact),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text('${contact.contactPerson} (${contact.contactType})'),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${contact.mobileNumber} • ${contact.city} • ${contact.categoryName}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => _openConsentDialog(context, contact),
+                    icon: const Icon(Icons.verified_user_outlined, size: 16),
+                    label: const Text('Record Consent'),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ),
       ],
     );
   }
@@ -332,56 +361,115 @@ class _ContactsScreenState extends State<ContactsScreen> {
     }
   }
 
-  Future<void> _deleteContact(
+  Future<void> _openConsentDialog(
     BuildContext context,
     ContactModel contact,
   ) async {
-    final ok = await showConfirmDialog(
-      context,
-      title: 'Delete Contact',
-      message: 'Remove ${contact.organizationName} (${contact.mobileNumber})?',
-      confirmLabel: 'Delete',
-      isDanger: true,
-    );
-    if (ok && context.mounted) {
-      context.read<ContactsCubit>().deleteContact(contact.id);
-      showAppSnackBar(context, 'Contact deleted');
-    }
-  }
-
-  Future<void> _openContactDialog(
-    BuildContext context,
-    List<CategoryModel> categories, {
-    ContactModel? existing,
-  }) async {
-    final formKey = GlobalKey<FormState>();
-    final bizCtrl = TextEditingController(
-      text: existing?.organizationName ?? '',
-    );
-    final personCtrl = TextEditingController(
-      text: existing?.contactPerson ?? '',
-    );
-    final mobileCtrl = TextEditingController(
-      text: existing?.mobileNumber ?? '+91',
-    );
-    final cityCtrl = TextEditingController(text: existing?.city ?? 'Pune');
-    final typeCtrl = TextEditingController(
-      text: existing?.contactType ?? 'Owner',
-    );
-    final proofCtrl = TextEditingController(
-      text: existing?.consentProof ?? 'WEB-FORM-2026',
-    );
-    var catName =
-        existing?.categoryName ??
-        (categories.isNotEmpty ? categories.first.name : 'Hospitals');
-    var consent = existing?.consentStatus ?? ConsentStatus.approved;
-    var isDnd = existing?.isDnd ?? false;
+    var channel = ConsentChannel.voice;
+    var status = ConsentStatus.approved;
+    final sourceCtrl = TextEditingController(text: 'admin_verification');
+    final proofCtrl = TextEditingController();
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(existing == null ? 'Add Contact' : 'Edit Contact'),
+          title: Text('Record Consent • ${contact.mobileNumber}'),
+          content: SizedBox(
+            width: Responsive.dialogWidth(ctx, maxWidth: 440),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<ConsentChannel>(
+                  isExpanded: true,
+                  initialValue: channel,
+                  decoration: const InputDecoration(labelText: 'channel'),
+                  items: [
+                    for (final c in ConsentChannel.values)
+                      DropdownMenuItem(value: c, child: Text(c.apiValue)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => channel = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<ConsentStatus>(
+                  isExpanded: true,
+                  initialValue: status,
+                  decoration: const InputDecoration(labelText: 'status'),
+                  items: [
+                    for (final s in ConsentStatus.values)
+                      DropdownMenuItem(value: s, child: Text(s.apiValue)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => status = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: sourceCtrl,
+                  decoration: const InputDecoration(labelText: 'source *'),
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: proofCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'proof_reference (optional)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final err = await context.read<ConsentDndCubit>().recordConsent(
+                  contactId: contact.id,
+                  channel: channel,
+                  status: status,
+                  source: sourceCtrl.text.trim(),
+                  proofReference: proofCtrl.text.trim(),
+                );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (context.mounted) {
+                  showAppSnackBar(
+                    context,
+                    err ?? 'Consent recorded via POST /consents',
+                    isError: err != null,
+                  );
+                }
+              },
+              child: const Text('Save Consent'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openAddContactDialog(
+    BuildContext context,
+    List<CategoryModel> categories,
+  ) async {
+    final formKey = GlobalKey<FormState>();
+    final bizCtrl = TextEditingController();
+    final personCtrl = TextEditingController();
+    final mobileCtrl = TextEditingController(text: '+91');
+    final cityCtrl = TextEditingController();
+    final typeCtrl = TextEditingController();
+    final sourceCtrl = TextEditingController(text: 'admin_manual');
+    var catId = categories.first.id;
+    var consent = ConsentStatus.approved;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Add Contact (POST /contacts)'),
           content: SizedBox(
             width: Responsive.dialogWidth(ctx, maxWidth: 500),
             child: SingleChildScrollView(
@@ -390,22 +478,19 @@ class _ContactsScreenState extends State<ContactsScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    TextFormField(
-                      controller: bizCtrl,
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: catId,
                       decoration: const InputDecoration(
-                        labelText: 'Organization / Hospital Name *',
+                        labelText: 'Category *',
                       ),
-                      validator: (v) =>
-                          (v == null || v.trim().isEmpty) ? 'Required' : null,
-                    ),
-                    const SizedBox(height: 10),
-                    TextFormField(
-                      controller: personCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Contact Person *',
-                      ),
-                      validator: (v) =>
-                          (v == null || v.trim().isEmpty) ? 'Required' : null,
+                      items: [
+                        for (final c in categories)
+                          DropdownMenuItem(value: c.id, child: Text(c.name)),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDialogState(() => catId = v);
+                      },
                     ),
                     const SizedBox(height: 10),
                     TextFormField(
@@ -419,6 +504,20 @@ class _ContactsScreenState extends State<ContactsScreen> {
                         }
                         return null;
                       },
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: bizCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Organization / Hospital Name',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: personCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Contact Person',
+                      ),
                     ),
                     const SizedBox(height: 10),
                     Row(
@@ -443,55 +542,24 @@ class _ContactsScreenState extends State<ContactsScreen> {
                       ],
                     ),
                     const SizedBox(height: 10),
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: catName,
-                      decoration: const InputDecoration(labelText: 'Category'),
-                      items: [
-                        for (final c in categories)
-                          DropdownMenuItem(value: c.name, child: Text(c.name)),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setDialogState(() => catName = v);
-                      },
+                    TextFormField(
+                      controller: sourceCtrl,
+                      decoration: const InputDecoration(labelText: 'Source'),
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<ConsentStatus>(
                       isExpanded: true,
                       initialValue: consent,
                       decoration: const InputDecoration(
-                        labelText: 'Consent Status',
+                        labelText: 'consent_status',
                       ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: ConsentStatus.approved,
-                          child: Text('approved (Verified Consent)'),
-                        ),
-                        DropdownMenuItem(
-                          value: ConsentStatus.pending,
-                          child: Text('pending (Verification Needed)'),
-                        ),
-                        DropdownMenuItem(
-                          value: ConsentStatus.revoked,
-                          child: Text('revoked (Opt-out)'),
-                        ),
+                      items: [
+                        for (final s in ConsentStatus.values)
+                          DropdownMenuItem(value: s, child: Text(s.apiValue)),
                       ],
                       onChanged: (v) {
                         if (v != null) setDialogState(() => consent = v);
                       },
-                    ),
-                    const SizedBox(height: 10),
-                    TextFormField(
-                      controller: proofCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Consent Proof Reference ID',
-                      ),
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: isDnd,
-                      onChanged: (v) => setDialogState(() => isDnd = v),
-                      title: const Text('DND / Blocked Flag'),
                     ),
                   ],
                 ),
@@ -507,51 +575,36 @@ class _ContactsScreenState extends State<ContactsScreen> {
               onPressed: () async {
                 if (!(formKey.currentState?.validate() ?? false)) return;
                 final matchedCat = categories
-                    .where((c) => c.name == catName)
+                    .where((c) => c.id == catId)
                     .firstOrNull;
-                if (existing == null) {
-                  await context.read<ContactsCubit>().addContact(
-                    ContactModel(
-                      id: 'cnt_${DateTime.now().millisecondsSinceEpoch}',
-                      organizationName: bizCtrl.text.trim(),
-                      contactPerson: personCtrl.text.trim(),
-                      mobileNumber: mobileCtrl.text.trim(),
-                      city: cityCtrl.text.trim(),
-                      categoryId: matchedCat?.id ?? '1',
-                      categoryName: catName,
-                      contactType: typeCtrl.text.trim(),
-                      source: 'Admin Manual Entry',
-                      consentStatus: consent,
-                      consentDate: '2026-12-08',
-                      consentProof: proofCtrl.text.trim(),
-                      isDnd: isDnd,
-                      isSuppressed: isDnd,
-                    ),
-                  );
-                  if (context.mounted) {
-                    showAppSnackBar(context, 'Contact saved');
-                  }
-                } else {
-                  context.read<ContactsCubit>().updateContact(
-                    existing.copyWith(
-                      organizationName: bizCtrl.text.trim(),
-                      contactPerson: personCtrl.text.trim(),
-                      mobileNumber: mobileCtrl.text.trim(),
-                      city: cityCtrl.text.trim(),
-                      categoryId: matchedCat?.id ?? existing.categoryId,
-                      categoryName: catName,
-                      contactType: typeCtrl.text.trim(),
-                      consentStatus: consent,
-                      consentProof: proofCtrl.text.trim(),
-                      isDnd: isDnd,
-                      isSuppressed: isDnd,
-                    ),
-                  );
-                  showAppSnackBar(context, 'Contact updated');
-                }
+                final err = await context.read<ContactsCubit>().addContact(
+                  ContactModel(
+                    id: '',
+                    organizationName: bizCtrl.text.trim(),
+                    contactPerson: personCtrl.text.trim(),
+                    mobileNumber: mobileCtrl.text.trim(),
+                    city: cityCtrl.text.trim(),
+                    categoryId: catId,
+                    categoryName: matchedCat?.name ?? 'General',
+                    contactType: typeCtrl.text.trim(),
+                    source: sourceCtrl.text.trim(),
+                    consentStatus: consent,
+                    consentDate: '',
+                    consentProof: '',
+                    isDnd: false,
+                    isSuppressed: false,
+                  ),
+                );
                 if (ctx.mounted) Navigator.of(ctx).pop();
+                if (context.mounted) {
+                  showAppSnackBar(
+                    context,
+                    err ?? 'Contact added',
+                    isError: err != null,
+                  );
+                }
               },
-              child: Text(existing == null ? 'Save Contact' : 'Update'),
+              child: const Text('Save Contact'),
             ),
           ],
         ),

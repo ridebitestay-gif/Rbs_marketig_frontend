@@ -6,11 +6,12 @@ import '../../../core/responsive/responsive.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/admin_shell.dart';
 import '../../../core/widgets/confirm_dialog.dart';
-import '../../audit_logs/cubit/audit_logs_cubit.dart';
 import '../../campaigns/cubit/campaigns_cubit.dart';
 import '../../categories/cubit/categories_cubit.dart';
 import '../../contacts/cubit/contacts_cubit.dart';
 import '../../dashboard/cubit/dashboard_cubit.dart';
+import '../../live_monitoring/cubit/calling_monitor_cubit.dart';
+import '../../staff_roles/cubit/staff_roles_cubit.dart';
 import '../cubit/auth_cubit.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -22,33 +23,64 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _emailCtrl = TextEditingController(text: 'admin@ridebitestay.in');
-  final _passwordCtrl = TextEditingController(text: 'RbsDemo@2026');
-  final _otpCtrl = TextEditingController(text: '482910');
+  final _fullNameCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController();
+  final _mobileCtrl = TextEditingController();
+  final _passwordCtrl = TextEditingController();
   bool _obscurePassword = true;
-  bool _useTwoFactor = true;
-  StaffRole _selectedRole = StaffRole.superAdmin;
+  bool _isRegisterMode = false;
+  AdminUserType _usertype = AdminUserType.admin;
+  int? _selectedRoleId;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (mounted) {
+        context.read<StaffRolesCubit>().loadRoles();
+      }
+    });
+  }
 
   @override
   void dispose() {
+    _fullNameCtrl.dispose();
     _emailCtrl.dispose();
+    _mobileCtrl.dispose();
     _passwordCtrl.dispose();
-    _otpCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     final authCubit = context.read<AuthCubit>();
-    await authCubit.login(
-      email: _emailCtrl.text.trim(),
-      password: _passwordCtrl.text,
-      fallbackRole: _selectedRole,
-    );
+    final bool ok;
+    if (_isRegisterMode) {
+      ok = await authCubit.register(
+        fullName: _fullNameCtrl.text.trim(),
+        email: _emailCtrl.text.trim(),
+        password: _passwordCtrl.text,
+        mobile: _mobileCtrl.text.trim().isEmpty
+            ? null
+            : _mobileCtrl.text.trim(),
+        usertype: _usertype,
+        roleId: _selectedRoleId,
+      );
+    } else {
+      ok = await authCubit.login(
+        email: _emailCtrl.text.trim(),
+        password: _passwordCtrl.text,
+      );
+    }
+
     if (!mounted) return;
     final authState = authCubit.state;
-    if (authState.errorMessage != null && !authState.isAuthenticated) {
-      showAppSnackBar(context, authState.errorMessage!, isError: true);
+    if (!ok || !authState.isAuthenticated) {
+      showAppSnackBar(
+        context,
+        authState.errorMessage ?? 'Authentication failed',
+        isError: true,
+      );
       return;
     }
 
@@ -56,22 +88,11 @@ class _LoginScreenState extends State<LoginScreen> {
     context.read<CategoriesCubit>().loadCategories();
     context.read<ContactsCubit>().loadContacts();
     context.read<CampaignsCubit>().loadCampaigns();
-    context.read<AuditLogsCubit>().logLocal(
-      actorName: authState.userName,
-      actorRole: authState.role.apiValue,
-      module: 'auth',
-      action: 'POST /auth/login',
-      details: authState.usingLiveApi
-          ? 'Authenticated via live backend'
-          : 'Authenticated in local mock sandbox mode',
-    );
+    context.read<CallingMonitorCubit>()
+      ..loadCalls()
+      ..loadResponses();
 
-    showAppSnackBar(
-      context,
-      authState.usingLiveApi
-          ? 'Signed in as ${authState.userName} (Live API)'
-          : 'Signed in as ${authState.userName} (Mock Sandbox)',
-    );
+    showAppSnackBar(context, 'Welcome, ${authState.userName}');
     context.go('/dashboard');
   }
 
@@ -79,9 +100,10 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final isDesktop = Responsive.isDesktop(context);
     final authState = context.watch<AuthCubit>().state;
+    final roles = context.watch<StaffRolesCubit>().state.roles;
 
     final loginForm = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 440),
+      constraints: const BoxConstraints(maxWidth: 460),
       child: Card(
         elevation: 0,
         shape: RoundedRectangleBorder(
@@ -110,11 +132,11 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                     const SizedBox(width: 12),
-                    const Expanded(
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
+                          const Text(
                             'RBS Smart Calling',
                             style: TextStyle(
                               fontSize: 19,
@@ -123,8 +145,10 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                           Text(
-                            'Admin Control Center Sign In',
-                            style: TextStyle(
+                            _isRegisterMode
+                                ? 'Create Admin / Sub-Admin Account'
+                                : 'Admin Control Center Sign In',
+                            style: const TextStyle(
                               fontSize: 12.5,
                               color: AppColors.textMuted,
                             ),
@@ -134,44 +158,48 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 22),
-                const Text(
-                  'Role Preset (Fallback / Demo)',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final role in StaffRole.values)
-                      ChoiceChip(
-                        label: Text(role.displayName),
-                        selected: _selectedRole == role,
-                        onSelected: (_) {
-                          setState(() {
-                            _selectedRole = role;
-                            _emailCtrl.text = switch (role) {
-                              StaffRole.superAdmin => 'admin@ridebitestay.in',
-                              StaffRole.campaignManager =>
-                                'priya.mgr@ridebitestay.in',
-                              StaffRole.operator => 'omkar.ops@ridebitestay.in',
-                            };
-                          });
-                        },
-                      ),
+                const SizedBox(height: 18),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(
+                      value: false,
+                      label: Text('Sign In'),
+                      icon: Icon(Icons.login_rounded, size: 17),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      label: Text('Register'),
+                      icon: Icon(Icons.person_add_alt_1_rounded, size: 17),
+                    ),
                   ],
+                  selected: {_isRegisterMode},
+                  onSelectionChanged: (s) {
+                    setState(() => _isRegisterMode = s.first);
+                  },
                 ),
                 const SizedBox(height: 18),
+                if (_isRegisterMode) ...[
+                  TextFormField(
+                    controller: _fullNameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Full Name *',
+                      prefixIcon: Icon(Icons.person_outline, size: 20),
+                    ),
+                    validator: (val) {
+                      if (_isRegisterMode &&
+                          (val == null || val.trim().isEmpty)) {
+                        return 'Full name is required';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 TextFormField(
                   controller: _emailCtrl,
                   keyboardType: TextInputType.emailAddress,
                   decoration: const InputDecoration(
-                    labelText: 'Work Email',
+                    labelText: 'Work Email *',
                     prefixIcon: Icon(Icons.email_outlined, size: 20),
                   ),
                   validator: (val) {
@@ -181,12 +209,61 @@ class _LoginScreenState extends State<LoginScreen> {
                     return null;
                   },
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
+                if (_isRegisterMode) ...[
+                  TextFormField(
+                    controller: _mobileCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                      labelText: 'Mobile (Optional)',
+                      prefixIcon: Icon(Icons.phone_outlined, size: 20),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<AdminUserType>(
+                    isExpanded: true,
+                    initialValue: _usertype,
+                    decoration: const InputDecoration(labelText: 'User Type'),
+                    items: [
+                      for (final u in AdminUserType.values)
+                        DropdownMenuItem(
+                          value: u,
+                          child: Text('${u.displayName} (${u.apiValue})'),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _usertype = v);
+                    },
+                  ),
+                  if (roles.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int?>(
+                      isExpanded: true,
+                      initialValue: _selectedRoleId,
+                      decoration: const InputDecoration(
+                        labelText: 'Role (Optional)',
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                          value: null,
+                          child: Text('Default Role'),
+                        ),
+                        for (final r in roles)
+                          DropdownMenuItem(
+                            value: int.tryParse(r.id),
+                            child: Text(r.name),
+                          ),
+                      ],
+                      onChanged: (v) => setState(() => _selectedRoleId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                ],
                 TextFormField(
                   controller: _passwordCtrl,
                   obscureText: _obscurePassword,
                   decoration: InputDecoration(
-                    labelText: 'Password',
+                    labelText: 'Password *',
                     prefixIcon: const Icon(Icons.lock_outline, size: 20),
                     suffixIcon: IconButton(
                       onPressed: () =>
@@ -206,35 +283,22 @@ class _LoginScreenState extends State<LoginScreen> {
                     return null;
                   },
                 ),
-                const SizedBox(height: 12),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _useTwoFactor,
-                  onChanged: (v) => setState(() => _useTwoFactor = v),
-                  title: const Text(
-                    'Require 2FA Verification',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: const Text(
-                    'Simulated TOTP verification for admin safety',
-                    style: TextStyle(fontSize: 11.5),
-                  ),
-                ),
-                if (_useTwoFactor) ...[
-                  const SizedBox(height: 6),
-                  TextFormField(
-                    controller: _otpCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: '6-Digit 2FA Code (Demo)',
-                      prefixIcon: Icon(Icons.security_outlined, size: 20),
+                if (authState.errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.dangerLight,
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    validator: (val) {
-                      if (_useTwoFactor && (val == null || val.length != 6)) {
-                        return 'Enter 6-digit demo OTP';
-                      }
-                      return null;
-                    },
+                    child: Text(
+                      authState.errorMessage!,
+                      style: const TextStyle(
+                        color: AppColors.danger,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ],
                 const SizedBox(height: 20),
@@ -249,37 +313,21 @@ class _LoginScreenState extends State<LoginScreen> {
                             color: Colors.white,
                           ),
                         )
-                      : const Icon(Icons.login_rounded, size: 18),
+                      : Icon(
+                          _isRegisterMode
+                              ? Icons.person_add_alt_1_rounded
+                              : Icons.login_rounded,
+                          size: 18,
+                        ),
                   label: Text(
                     authState.isLoading
-                        ? 'Signing In...'
-                        : 'Sign In to Admin Panel',
+                        ? 'Please wait...'
+                        : (_isRegisterMode
+                              ? 'Register & Sign In'
+                              : 'Sign In to Admin Panel'),
                   ),
                   style: ElevatedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 14),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: AppColors.infoLight,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Row(
-                    children: [
-                      Icon(Icons.info_outline, size: 18, color: AppColors.info),
-                      SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Connects to POST /api/v1/auth/login when backend is running, or automatically uses Mock Sandbox offline.',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: AppColors.info,
-                          ),
-                        ),
-                      ),
-                    ],
                   ),
                 ),
               ],
@@ -349,29 +397,6 @@ class _LoginScreenState extends State<LoginScreen> {
                                 height: 1.5,
                               ),
                             ),
-                            const SizedBox(height: 30),
-                            const Wrap(
-                              spacing: 12,
-                              runSpacing: 12,
-                              children: [
-                                _FeatureChip(
-                                  icon: Icons.verified_user_outlined,
-                                  label: 'Consent & DND Scrubbing',
-                                ),
-                                _FeatureChip(
-                                  icon: Icons.account_tree_outlined,
-                                  label: 'Marathi IVR Builder',
-                                ),
-                                _FeatureChip(
-                                  icon: Icons.sms_outlined,
-                                  label: 'Event-Based DLT SMS',
-                                ),
-                                _FeatureChip(
-                                  icon: Icons.chat_outlined,
-                                  label: 'Official WhatsApp BSP',
-                                ),
-                              ],
-                            ),
                           ],
                         ),
                       ),
@@ -394,40 +419,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ),
         ),
-      ),
-    );
-  }
-}
-
-class _FeatureChip extends StatelessWidget {
-  const _FeatureChip({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: AppColors.sidebarSurface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppColors.sidebarBorder),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: const Color(0xFF93C5FD)),
-          const SizedBox(width: 8),
-          Text(
-            label,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
       ),
     );
   }

@@ -337,7 +337,7 @@ class AdminShell extends StatelessWidget {
                                 Text(
                                   health.isBackendReachable
                                       ? 'API Connected (${health.providerMode})'
-                                      : 'Mock Sandbox',
+                                      : 'Backend Offline',
                                   style: TextStyle(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w700,
@@ -378,7 +378,7 @@ class AdminShell extends StatelessWidget {
                                     ),
                                   ),
                                   Text(
-                                    '${auth.userEmail} • ${auth.role.apiValue}',
+                                    '${auth.userEmail} • ${auth.usertype.apiValue} (${auth.roleName})',
                                     style: const TextStyle(
                                       fontSize: 11.5,
                                       color: AppColors.textMuted,
